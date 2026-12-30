@@ -170,6 +170,89 @@ ComPtr<ID3D12PipelineState> graphics(const char* vertex, const char* pixel, bool
   CHECK(dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&p)));
   return p;
 }
+ComPtr<ID3D12DescriptorHeap> descriptors(D3D12_DESCRIPTOR_HEAP_TYPE type, UINT n, bool shown);
+// EYES_INTERFACE=1: see element_corner() in the shaders. The vertices lie in memory of the card and are copied there once, and again in frame 100 with other places.
+struct Interface {
+  ComPtr<ID3D12RootSignature> root;
+  ComPtr<ID3D12PipelineState> state;
+  ComPtr<ID3D12CommandSignature> indirect;
+  ComPtr<ID3D12DescriptorHeap> heap;
+  ComPtr<ID3D12Resource> upload, vertices, indices, picture;
+  BYTE* mapped{};
+  UINT step{};
+  static constexpr UINT later = 256, order = 512, list = 1024, arguments = 1536, blocks = 4096;
+  void make() {
+    const D3D12_DESCRIPTOR_RANGE r[] = {{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 3, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 3, 1}, {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 30, 2}};
+    D3D12_ROOT_PARAMETER p{};
+    p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, p.DescriptorTable = {3, r};
+    const D3D12_ROOT_SIGNATURE_DESC rd{1, &p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    ComPtr<ID3DBlob> blob;
+    CHECK(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr));
+    CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
+    const D3D12_INPUT_ELEMENT_DESC e[] = {{"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+                                          {"TEXCOORD", 1, DXGI_FORMAT_R32_UINT, 0, D3D12_APPEND_ALIGNED_ELEMENT, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+    const auto vs = code("element_corner"), ps = code("element_pixel");
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+    d.pRootSignature = root.Get(), d.VS = {vs.data(), vs.size()}, d.PS = {ps.data(), ps.size()}, d.InputLayout = {e, 2};
+    d.BlendState = opaque(), d.SampleMask = ~0u, d.RasterizerState = solid(), d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    d.NumRenderTargets = 1, d.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM, d.SampleDesc.Count = 1;
+    CHECK(dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&state)));
+    D3D12_INDIRECT_ARGUMENT_DESC a{};
+    a.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+    const D3D12_COMMAND_SIGNATURE_DESC sd{20, 1, &a, 0};
+    CHECK(dev->CreateCommandSignature(&sd, nullptr, IID_PPV_ARGS(&indirect)));
+    upload = committed(D3D12_HEAP_TYPE_UPLOAD, buffer(8192), D3D12_RESOURCE_STATE_GENERIC_READ);
+    CHECK(upload->Map(0, nullptr, reinterpret_cast<void**>(&mapped)));
+    auto hidden = buffer(256);
+    hidden.Flags = D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+    vertices = committed(D3D12_HEAP_TYPE_DEFAULT, hidden, D3D12_RESOURCE_STATE_COMMON), indices = committed(D3D12_HEAP_TYPE_DEFAULT, hidden, D3D12_RESOURCE_STATE_COMMON);
+    picture = committed(D3D12_HEAP_TYPE_DEFAULT, texture(16, 8, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    struct Vertex {
+      float x, y;
+      UINT element;
+      float other;
+    };
+    for (UINT i = 0; i < 16; ++i) reinterpret_cast<Vertex*>(mapped + i / 8 * later)[i % 8] = {float(i & 1) + (i / 8) * .5f, float(i >> 1 & 1), i / 4 % 2, 7};
+    const UINT16 order_of[] = {0, 1, 2, 2, 1, 3};
+    memcpy(mapped + order, order_of, sizeof(order_of));
+    auto* rows = reinterpret_cast<int*>(mapped + list);  // one mask, then two elements, of five rows each
+    memset(rows, 0, 15 * 16), rows[16] = 2;
+    for (int i = 0; i < 2; ++i) {
+      int* one = rows + 20 + i * 20;
+      one[0] = one[1] = 3, one[4] = i ? -1 : int(0xffffff00), one[5] = -1, one[8] = i ? 60 : -70, one[9] = 70;
+    }
+    const UINT draw[5] = {6, 1, 0, 0, 0};
+    memcpy(mapped + arguments, draw, sizeof(draw));
+    heap = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 16 * 6, true), step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    for (UINT i = 0; i < 16; ++i) {
+      const auto at = [&](UINT k) { return D3D12_CPU_DESCRIPTOR_HANDLE{heap->GetCPUDescriptorHandleForHeapStart().ptr + (i * 6 + k) * step}; };
+      const D3D12_CONSTANT_BUFFER_VIEW_DESC c{upload->GetGPUVirtualAddress() + blocks + i * 256, 256};
+      dev->CreateConstantBufferView(&c, at(0));
+      D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+      v.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      v.Buffer.FirstElement = list / 16, v.Buffer.NumElements = 15, v.Buffer.StructureByteStride = 16;
+      dev->CreateShaderResourceView(upload.Get(), &v, at(1));
+      for (UINT k = 2; k < 6; ++k) dev->CreateShaderResourceView(picture.Get(), nullptr, at(k));
+    }
+  }
+  void draw(ID3D12GraphicsCommandList* l, UINT frame) {
+    float block[37]{};
+    const int rows[2] = {0, 5};
+    block[0] = float(frame), memcpy(block + 32, rows, 8);
+    memcpy(mapped + blocks + frame % 16 * 256, block, sizeof(block));
+    if (frame == 0 || frame == 100) l->CopyBufferRegion(vertices.Get(), 0, upload.Get(), frame ? later : 0, 128), change(l, vertices.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+    if (frame == 0) l->CopyBufferRegion(indices.Get(), 0, upload.Get(), order, 12), change(l, indices.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+    ID3D12DescriptorHeap* h[] = {heap.Get()};
+    l->SetDescriptorHeaps(1, h), l->SetGraphicsRootSignature(root.Get()), l->SetPipelineState(state.Get());
+    l->SetGraphicsRootDescriptorTable(0, {heap->GetGPUDescriptorHandleForHeapStart().ptr + frame % 16 * 6 * step});
+    const D3D12_VERTEX_BUFFER_VIEW v{vertices->GetGPUVirtualAddress(), 128, 16};
+    const D3D12_INDEX_BUFFER_VIEW x{indices->GetGPUVirtualAddress(), 12, DXGI_FORMAT_R16_UINT};
+    const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
+    l->IASetVertexBuffers(0, 1, &v), l->IASetIndexBuffer(&x), l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST), l->RSSetViewports(1, &whole);
+    l->ExecuteIndirect(indirect.Get(), 1, upload.Get(), arguments, nullptr, 0);
+    l->DrawIndexedInstanced(6, 1, 0, 4, 0);
+  }
+};
 template <class T, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE Type>
 struct alignas(void*) Sub {
   D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = Type;
@@ -545,7 +628,9 @@ int picture(UINT frames, double stand, const char* file) {
   }
   // EYES_SOLIDS=1: things in the G-buffer that take no camera from the main block, as Resynced's cannonballs: a block of their own holds camera x place for
   // this frame (rows 9 to 12) and the last one (13 to 16). The second one's place is that of the world, so its block holds the plain camera.
-  const bool solids = getenv("EYES_SOLIDS");
+  const bool solids = getenv("EYES_SOLIDS"), has_interface = getenv("EYES_INTERFACE");
+  Interface elements;
+  if (has_interface) elements.make();
   ComPtr<ID3D12PipelineState> solid_thing;
   ComPtr<ID3D12Resource> solid_targets[4];
   D3D12_CPU_DESCRIPTOR_HANDLE solid_views[5]{rtv};
@@ -1276,6 +1361,13 @@ int picture(UINT frames, double stand, const char* file) {
     l->DiscardResource(image[1].Get(), nullptr);
     dispatch(l, pattern.Get(), pattern_table, 8, 5);
     put(image[1].Get(), show_table2, 200);
+    if (has_interface) {
+      l->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+      elements.draw(l, frame);
+      ID3D12DescriptorHeap* h[] = {visible.Get()};
+      l->SetDescriptorHeaps(1, h), l->SetGraphicsRootSignature(root.Get()), l->SetComputeRootSignature(root.Get()), l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+      l->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+    }
     if (solids) {
       const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
       l->OMSetRenderTargets(5, solid_views, FALSE, nullptr);

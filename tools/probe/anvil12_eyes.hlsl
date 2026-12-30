@@ -187,6 +187,17 @@ Targets solid_pixel(P i) {
   o.a = plain(i), o.b = o.c = o.d = .5, o.motion = 1;
   return o;
 }
+// EYES_INTERFACE=1: two elements of an interface, drawn as Resynced draws its own: a vertex holds its element's number, and five rows of a list belong to each.
+cbuffer Interface : register(b0, space3) { float4 interface_rows[10]; }
+StructuredBuffer<int4> element_rows : register(t0, space3);
+struct Corner { float4 p : SV_Position; nointerpolation uint n : N; };
+Corner element_corner(float2 at : POSITION, uint n : TEXCOORD1) {
+  int4 where = element_rows[asint(interface_rows[8].y) + n * 5 + 2];
+  Corner o;
+  o.p = float4(at * .04 + where.xy / 100., .5, 1), o.n = n;
+  return o;
+}
+float4 element_pixel(Corner i) : SV_Target { return i.n ? float4(1, .8, .1, 1) : float4(.1, .8, 1, 1); }
 // EYES_PLANTS=1: plants as Resynced lays them out on the ground, in clusters. Each cluster takes a slot from a list of free ones on the card (args_out: how
 // many are taken, then the list), and its plants go there (history_out, four a slot). The CPU reads back which slot it got (predicate_out), draws by that
 // number, and gives the slot back by it. Which cluster gets which slot depends on whose thread comes first. So that this differs for the two eyes on every
