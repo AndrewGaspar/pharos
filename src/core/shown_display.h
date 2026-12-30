@@ -88,9 +88,9 @@ inline const Flat* place_fault(const GameWindow& g, int width, int height, const
 // the left, of equally many, and the compositor has the window over the whole of its monitor. A window that doesn't
 // cover Wine's monitor is one somebody placed, and a picture that fills the shown monitor is right as it is.
 inline bool laid_out_elsewhere(const GameWindow& g, int width, int height, const Shown& at) {
-  const auto near = [](int a, int b) { return a - b <= 4 && b - a <= 4; };
+  const auto close_to = [](int a, int b) { return a - b <= 4 && b - a <= 4; };
   if (!g.covers || g.place < 0 || at.place < 0 || g.places != at.places || g.place == at.place) return false;
-  if (at.surface_x || at.surface_y || !at.width || !near(at.surface_w, at.width) || !near(at.surface_h, at.height)) return false;
+  if (at.surface_x || at.surface_y || !at.width || !close_to(at.surface_w, at.width) || !close_to(at.surface_h, at.height)) return false;
   return width != at.width || height != at.height;
 }
 
