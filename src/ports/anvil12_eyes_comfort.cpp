@@ -54,11 +54,12 @@ std::mutex g_lock;
 auto& g_looker = aco::kept<Looker>();
 std::atomic<double> g_limit{};       // a part of the width; 0: off
 UINT64 g_cut{};                      // the first look that shows the new shot, from the game's own reset. With g_lock
-bool g_reset{};                      // the same, not yet seen by limited(). With g_lock
+int g_reset{};                       // the same, not yet told to limited(): so many more presents it waits for that look to be sent. With g_lock
 // Only on the thread that presents:
 double g_factor = 1, g_most = std::numeric_limits<double>::infinity();
 double g_lens{};
 unsigned g_tries{};
+ULONGLONG g_playing{};               // since when the lens is one of play while the eyes are closer together than wanted; 0: it isn't so
 
 ComPtr<ID3D12Resource> memory(D3D12_HEAP_TYPE type, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state) {
   const D3D12_HEAP_PROPERTIES where{type};
@@ -80,13 +81,19 @@ bool open() {
   l.values = static_cast<const float*>(at);
   return l.ready;
 }
+// The newest look at the new shot whose list was sent; null: none. The game may have recorded the next frame's already, which nobody has sent. With g_lock.
+const Slot* newest() {
+  const Slot* best{};
+  for (const auto& s : g_looker.all)
+    if (s.number && s.number >= g_cut && s.sent && *s.sent && (!best || s.number > best->number)) best = &s;
+  return best;
+}
 // Metres to the nearest thing that is large enough; 0: not known. The card is idle, and the gate closed.
 double nearest(const camera::Main& c) {
   std::lock_guard guard(g_lock);
-  auto& l = g_looker;
-  const auto& s = l.all[l.number % slots];
-  if (!l.ready || !l.number || s.number != l.number || !s.sent || !*s.sent || s.number < g_cut) return 0;
-  const float* from = l.values + size_t(l.number % slots) * samples;
+  const auto* s = g_looker.ready ? newest() : nullptr;
+  if (!s) return 0;
+  const float* from = g_looker.values + size_t(s->number % slots) * samples;
   std::vector<double> all(from, from + samples);
   for (auto& d : all) {
     const double z = c.near_by / (d + c.deep);  // clip z = near_by - deep * metres, and clip w = metres
@@ -105,7 +112,7 @@ void look(L* left, const NVSDK_NGX_Parameter* params, bool reset) {
   if (g_limit <= 0) return;
   std::lock_guard guard(g_lock);
   auto& l = g_looker;
-  if (reset) g_cut = l.number + 1, g_reset = true;
+  if (reset) g_cut = l.number + 1, g_reset = 3;
   aco::ngx::Params p(const_cast<NVSDK_NGX_Parameter*>(params));
   ID3D12Resource* depth{};
   if (!p.get(NVSDK_NGX_Parameter_Depth, &depth) || !depth) return EYES_NOTE("DLSS gets no depth: close-ups are only told by their lens");
@@ -142,32 +149,44 @@ void look(L* left, const NVSDK_NGX_Parameter* params, bool reset) {
 
 // Once a frame, before the distance comes into use: `wanted` metres between the eyes, or fewer. `idle` closes the gate and waits for the card, and says whether it is done.
 double limited(double wanted, bool in_use, const std::function<bool()>& idle) {
+  constexpr double none = std::numeric_limits<double>::infinity();
   const double limit = g_limit;
   const auto c = main_camera();
   const double before = std::exchange(g_lens, c.known ? c.tall : 0);
   bool cut{};
   {
+    // The game's reset is told while the frame is recorded, perhaps before the last one is presented: then lens and depth are still the old shot's.
     std::lock_guard guard(g_lock);
-    cut = std::exchange(g_reset, false);
+    if (g_reset && (newest() || !--g_reset)) cut = true, g_reset = 0;
   }
-  if (limit <= 0) return g_factor = 1, g_most = std::numeric_limits<double>::infinity(), g_tries = 0, wanted;
+  if (limit <= 0) return g_factor = 1, g_most = none, g_tries = 0, g_playing = 0, wanted;
   static double limit_before;
   if (cut || !in_use || std::exchange(limit_before, limit) != limit || (g_lens > 0 && before > 0 && (g_lens > before * jump || before > g_lens * jump))) g_tries = 3;
   const auto now = [&] { return std::min(wanted * g_factor, g_most); };
+  // A cutscene can glide into play without a cut, and play would stay almost flat. One step is better than that.
+  if (g_lens > 0 && g_lens <= play * 1.05 && now() < wanted * (1 - least)) {
+    const auto at = GetTickCount64();
+    if (!g_playing) g_playing = at;
+    else if (at - g_playing >= 500) g_playing = 0, g_tries = std::max(g_tries, 1u);
+  } else g_playing = 0;
   if (!g_tries || g_lens <= 0 || !(wanted > 0)) return now();
   if (!in_use) return now();  // the first frame in 3D counts as a cut
   --g_tries;
   const double factor = std::min(1., play / g_lens), screen = convergence();
-  double most = std::numeric_limits<double>::infinity(), z = 0;
-  if (g_lens > close) {
+  double most = none, z = 0;
+  const bool near_counts = g_lens > close;
+  if (near_counts) {
     if (!idle()) return now();
     z = nearest(c);
+    if (!z && g_tries) return now();  // no look at this shot yet. On the last try the lens alone has to do
     if (z > 0 && (screen <= 0 || z < screen)) most = 2 * limit / (c.across * (1 / z - (screen > 0 ? 1 / screen : 0)));
   }
-  g_tries = 0;
   const double old = now(), then = std::min(wanted * factor, most);
-  if (std::abs(then - old) < least * old) return old;
-  g_factor = factor, g_most = most;
+  const bool same = std::abs(then - old) < least * old;
+  if (!same && !near_counts && !idle()) return old;
+  g_tries = 0;
+  if (same) return old;
+  g_factor = factor, g_most = most, g_playing = 0;
   ACO_LOG("eyes: frame %u: another shot, lens %.2f, nearest %.2f m: the eyes are %.1f mm apart instead of %.1f", g_frame.load(), c.across, z, then * 1000, wanted * 1000);
   return then;
 }

@@ -338,13 +338,20 @@ struct Lists {
   }
 };
 bool frozen{};  // EYES_FREEZE=1: the camera stands, and every frame writes the same constants to the same place
-// EYES_CUT=100:3.6:1: from that frame on the lens is so many times longer; with a third number other than 0 DLSS is told in that frame to begin anew.
+// EYES_CUT=100:3.6:1: from that frame on the lens is so many times longer; with a third number other than 0 DLSS is told in that frame to begin anew. Three more,
+// :120:60:1.2, and from frame 120 on it changes within 60 frames, evenly, to 1.2 times.
 struct Cut {
   UINT frame = ~0u;
   double zoom = 1;
   int told = 0;
+  unsigned glides = ~0u, within = 1;
+  double to = 1;
   Cut() {
-    if (const char* s = getenv("EYES_CUT")) sscanf(s, "%u:%lf:%d", &frame, &zoom, &told);
+    if (const char* s = getenv("EYES_CUT")) sscanf(s, "%u:%lf:%d:%u:%u:%lf", &frame, &zoom, &told, &glides, &within, &to);
+  }
+  double at(UINT now) const {
+    if (now < frame) return 1;
+    return now < glides ? zoom : zoom * std::pow(to / zoom, std::min(1., double(now - glides) / within));
   }
 };
 const Cut& cut() {
@@ -352,7 +359,7 @@ const Cut& cut() {
   return one;
 }
 Frame camera_at(UINT frame) {
-  const double zoom = frame >= cut().frame ? cut().zoom : 1;
+  const double zoom = cut().at(frame);
   if (frozen) frame = 5;
   const auto at = [](int n) { return Camera{.06 * std::sin(n * .11), .03 * std::cos(n * .07), {10, 20, 3}}; };
   return {at(int(frame)), at(int(frame) - 1), .001 * (frame % 3), -.0007 * (frame % 2), false, zoom};
@@ -740,9 +747,10 @@ int picture(UINT frames, double stand, const char* file) {
       Told t;
       if (!told_of || !told_of(eye, &t) || t.calls == seen_calls[eye]) continue;
       double part = part_at(screen_at);
-      if (const double told = (eye ? 1 : -1) * t.to_clip[8] / (2 * t.to_clip[11]); second && std::abs(told - part_at(atof(second + 1))) < std::abs(told - part)) part = part_at(atof(second + 1));
+      const double told = (eye ? 1 : -1) * t.to_clip[8] / (2 * t.to_clip[11]);
+      if (second && std::abs(told - part_at(atof(second + 1))) < std::abs(told - part)) part = part_at(atof(second + 1));
       const double part_before = t.reset || parts[eye] < 0 ? part : parts[eye];
-      parts[eye] = part;
+      parts[eye] = seen_calls[eye] ? part : told;  // see below
       // In the first frame in 3D the base doesn't know the lens yet: nothing is moved for the screen's distance, neither the picture nor what goes with it.
       if (const bool first = !std::exchange(seen_calls[eye], t.calls); first && part > 0) continue;
       // Presented by another thread, the game may have sent the next frame already. Then the history begins anew, and nothing generated is shown.
@@ -835,6 +843,10 @@ int picture(UINT frames, double stand, const char* file) {
   // EYES_AHEAD=N: before the present of frame N the game already records a list with a new DLSS, and submits it after that present. With EYES_NEW=N the right
   // eye goes in between, so the list runs for the left one alone. From the next frame on the game uses that DLSS.
   const UINT ahead = number("EYES_AHEAD");
+  // EYES_EARLY=1: before each present the game has recorded the next frame's DLSS once already. That list is dropped, and the frame's own is recorded after the present.
+  const bool early = getenv("EYES_EARLY");
+  Lists sooner;
+  if (early) sooner.make();
   ComPtr<ID3D12CommandAllocator> ahead_memory;
   ComPtr<L> ahead_list;
   auto alive = module ? reinterpret_cast<UINT(WINAPI*)()>(GetProcAddress(module, "EyesScratches")) : nullptr;
@@ -1568,6 +1580,12 @@ int picture(UINT frames, double stand, const char* file) {
       if (NVSDK_NGX_FAILED(evaluate_dlss(a, dlss, p.get(), nullptr))) printf("FAILED: DLSS\n"), give_up();
       if (generated) change(a, depth.Get(), read, D3D12_RESOURCE_STATE_DEPTH_WRITE);
       change(a, colour.Get(), read, target), change(a, moves, read, uav);
+      CHECK(a->Close());
+    }
+    if (early && dlss && frame > upscales_from) {
+      auto* a = sooner.open(slot);
+      dlss_params.set(NVSDK_NGX_Parameter_Reset, cut().told && frame + 1 == cut().frame);
+      if (NVSDK_NGX_FAILED(evaluate_dlss(a, dlss, dlss_params.get(), nullptr))) printf("FAILED: DLSS\n"), give_up();
       CHECK(a->Close());
     }
     const auto presents = GetTickCount64();
