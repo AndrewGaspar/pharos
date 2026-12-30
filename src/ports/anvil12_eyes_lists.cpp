@@ -1385,7 +1385,8 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
       if (interface_::keeps()) interface_::camera(b->left.data(), b->size / 4);
     }
   if (glide::counts() && first.second != ~0u) {
-    if (g_camera_in == g_moving.frame && (memcmp(&g_camera.eye, &camera_before.eye, sizeof(g_camera.eye)) || memcmp(&g_camera.right, &camera_before.right, sizeof(g_camera.right)))) glide::camera_again();
+    // Two blocks for the same view may differ in the last place: that is no change.
+    if (g_camera_in == g_moving.frame && (camera::apart(g_camera.eye, camera_before.eye) > camera::slack(g_camera.eye) || camera::apart(g_camera.right, camera_before.right) > camera::same_axis)) glide::camera_again();
     g_camera_in = g_moving.frame;
   }
   if (others) g_views.other();
