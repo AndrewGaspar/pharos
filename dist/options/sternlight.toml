@@ -1,7 +1,7 @@
 # Sternlight, for Black Flag Resynced. The options it shares with other ports are in catalogue.toml, whose header explains
 # this file.
 #
-# NOT INSTALLED ANYWHERE YET: nobody has seen this page or the mod outside the lab. docs/STEREO_PLAN.md, "The mod Sternlight",
+# Shipped to rayblaster since 0.1.0-dev.7 (docs/PORTS.md). docs/STEREO_PLAN.md, "The mod Sternlight",
 # says what has been seen of each part.
 
 surface = "sternlight"
@@ -104,7 +104,7 @@ section = "Feature"
 key = "gi_mode"
 type = "enum"
 label = "Ray tracing at startup"
-help = "Ray Tracing in the game's menu (ACBlackFlag.ini gi_mode). 3D needs it off for now. In a test build that allows both, 3D turns itself off when the second eye would see wrong light. In one case it notices only once the camera has moved about 5 cm, twice in a row; until then the second eye can look wrong."
+help = "Ray Tracing in the game's menu (ACBlackFlag.ini gi_mode). 3D needs it off for now."
 values = [{ value = "0", label = "Off" }, { value = "1", label = "Standard" }, { value = "2", label = "Extended" }]
 apply = "restart"
 
