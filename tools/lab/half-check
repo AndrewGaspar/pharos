@@ -23,6 +23,7 @@ display=3840x2160@165 while this runs and its own display back at the end.
   --on HOST     run it on HOST's lab (ssh), under `quiver lab gpu`: tools and mod are copied to HOST's ~/.cache/pharos-half, --free
                 is asked here (--mod is a folder here); the pictures come back to OUT/HOST and are compared here
   --report DIR  only the comparison, of the pictures in DIR (OUT/HOST or OUT)
+  --later       with --on: only fetch the pictures and compare nothing, for when this machine has to stay quiet
 Exit: 0 done (read the lines with "!!"), 1 trouble, 3 somebody plays, 4 refused by hang_record.py, 5 a hang."""
 import argparse, json, os, re, shlex, shutil, signal, subprocess, sys, threading, time
 from pathlib import Path
@@ -39,7 +40,7 @@ for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), 
                       ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("on", ""), ("report", ""), ("build", hang_record.build),
                       ("spot", "898.180 157.941 212.163 90 -8")):  # giza-sphinx (tools/locations.txt)
     p.add_argument("--" + name, default=str(default))
-p.add_argument("--dry", action="store_true"); p.add_argument("launch", nargs="*")
+p.add_argument("--dry", action="store_true"); p.add_argument("--later", action="store_true"); p.add_argument("launch", nargs="*")
 if {"-h", "--help"} & set(sys.argv): sys.exit(__doc__)
 a = p.parse_args()
 if not a.report and (not a.launch or not set(a.launch) <= set(starts)): sys.exit(__doc__)
@@ -150,7 +151,8 @@ def there():  # the same on another machine, for as long as this one finds that 
     finally:
         over.set()
         if not a.dry: subprocess.run(["rsync", "-a", f"{a.on}:{far}/out/", f"{a.out}/{a.on}/"])
-    if not a.dry: report(f"{a.out}/{a.on}")
+    if a.later: print(f"not compared yet: tools/lab/half-check --report {a.out}/{a.on}")
+    elif not a.dry: report(f"{a.out}/{a.on}")
     return code
 if a.on: Path(a.out).mkdir(parents=True, exist_ok=True); sys.exit(there())
 
