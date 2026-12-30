@@ -224,6 +224,31 @@ void make_chain() {
   CHECK(factory->CreateSwapChainForHwnd(carrier ? carrier.Get() : queue.Get(), window, &sd, nullptr, nullptr, &c));
   CHECK(c.As(&chain));
 }
+// EYES_REUSED=1: the next swapchain's buffers come to lie where textures were that the base knew, and that are gone; new lists and allocators where others
+// were. Where a new object comes to lie is the allocator's choice, so it is tried until at least one buffer does.
+void make_chain_where_others_were(const std::string& lists) {
+  for (int tries = 1; tries <= 40; ++tries) {
+    std::vector<ComPtr<ID3D12Resource>> before;
+    for (int i = 0; i < 64; ++i) before.push_back(committed(D3D12_HEAP_TYPE_DEFAULT, texture(64, 64, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), D3D12_RESOURCE_STATE_RENDER_TARGET));
+    std::vector<void*> freed;
+    for (auto& b : before) freed.push_back(b.Get());
+    before.clear();
+    make_chain();
+    DXGI_SWAP_CHAIN_DESC1 d{};
+    CHECK(chain->GetDesc1(&d));
+    UINT there = 0;
+    for (UINT i = 0; i < d.BufferCount; ++i) {
+      ComPtr<ID3D12Resource> b;
+      CHECK(chain->GetBuffer(i, IID_PPV_ARGS(&b)));
+      there += std::find(freed.begin(), freed.end(), b.Get()) != freed.end();
+    }
+    if (there || tries == 40) {
+      printf("%u of the new swapchain's %u buffers%s lie where others were. ", there, d.BufferCount, lists.c_str());
+      return;
+    }
+    chain.Reset();
+  }
+}
 void start(bool many_tables) {  // many_tables: four with constants for each draw, as Resynced's materials have
   if (getenv("EYES_SHOWN")) shown::watch();
   if (getenv("EYES_REBUILD")) below::watch();
@@ -876,7 +901,31 @@ int picture(UINT frames, double stand, const char* file) {
         for (auto& r : carry.ran) r.wait();
       const auto left_over = chain.Reset();
       printf("another swapchain, %lu references to the old one are left. ", left_over);
-      make_chain();
+      if (getenv("EYES_REUSED")) {  // nothing of these is recorded or runs now
+        std::vector<Lists*> all{&first, &last, &out};
+        for (auto& w : worker) all.push_back(&w);
+        UINT again[2]{}, made[2]{};
+        for (int tries = 0; tries < 40 && !(again[0] && again[1]); ++tries) {
+          std::vector<void*> were[2];
+          std::vector<Lists> more(8);
+          for (auto& l : more) l.make();
+          const auto release = [&](Lists& l) {
+            were[0].push_back(l.list.Get()), l.list.Reset();
+            for (auto& a : l.allocators) were[1].push_back(a.Get()), a.Reset();
+          };
+          for (auto* l : all) release(*l);
+          for (auto& l : more) release(l);
+          again[0] = again[1] = made[0] = made[1] = 0;
+          const auto there = [&](int kind, void* p) { ++made[kind], again[kind] += std::find(were[kind].begin(), were[kind].end(), p) != were[kind].end(); };
+          for (auto* l : all) {
+            l->make(), there(0, l->list.Get());
+            for (auto& a : l->allocators) there(1, a.Get());
+          }
+        }
+        char text[80];
+        snprintf(text, sizeof(text), ", %u of %u lists and %u of %u allocators", again[0], made[0], again[1], made[1]);
+        make_chain_where_others_were(text);
+      } else make_chain();
     }
     if (news && frame >= news && (frame - news) % 30 == 0 && fresh.size() < 2)  // buffers that nobody knew of
       fresh.push_back(committed(def, buffer(256), D3D12_RESOURCE_STATE_COPY_DEST));

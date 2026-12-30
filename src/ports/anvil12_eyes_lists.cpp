@@ -38,6 +38,7 @@ struct Stage {
 };
 struct Sum {
   ID3D12QueryHeap* heap;
+  Queries* record;  // of that heap: stays, whatever the game releases
   D3D12_QUERY_TYPE type;
   UINT first, count;
   ID3D12Resource* to;
@@ -75,6 +76,7 @@ struct List {
   struct Allocator* from{};  // recorded with now; the record outlives both
 };
 struct Allocator {
+  A* left{};
   ComPtr<A> right;
   // A game may release a list while the GPU works on it, or begin it again with another allocator, but may not reset or release the
   // allocator: what a list uses belongs to each allocator that it was recorded with.
@@ -109,7 +111,7 @@ UINT parts_of(DXGI_FORMAT f) {  // depth and stencil are parts of their own
 List* list_of(const void* list) {
   thread_local const void* last{};
   thread_local List* found{};
-  if (list == last) return found;
+  if (list == last && found->left == list) return found;  // else that one is gone, and another list lies there
   auto* l = g_lists.find(list);
   if (l) last = list, found = l;
   return l;
@@ -459,7 +461,7 @@ void add_up(List& l) {  // at the end of the right list, so nothing it sets matt
   UINT n = 0;
   for (const auto& s : l.sums) {
     real<&L::ResolveQueryData>(r, s.heap, s.type, s.first, s.count, l.scratch.Get(), UINT64(n) * 8);
-    real<&L::ResolveQueryData>(r, queries_of(s.heap)->right.Get(), s.type, s.first, s.count, l.scratch.Get(), UINT64(most_sums + n) * 8);
+    real<&L::ResolveQueryData>(r, s.record->right.Get(), s.type, s.first, s.count, l.scratch.Get(), UINT64(most_sums + n) * 8);
     n += s.count;
   }
   change(D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -482,7 +484,7 @@ void resolve(List& l, ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT first, 
   UINT n = count;
   for (const auto& s : l.sums) n += s.count;
   if (!r || !r->cpu || n > most_sums) return EYES_NOTE("counts of a visibility query that can't be added: the game sees the left eye's");
-  l.sums.push_back({heap, type, first, count, to, offset});
+  l.sums.push_back({heap, q, type, first, count, to, offset});
 }
 
 // ---------------------------------------------------------------- recording
@@ -490,12 +492,14 @@ Allocator* allocator_of(A* allocator, D3D12_COMMAND_LIST_TYPE type) {
   if (auto* a = g_allocators.find(allocator)) return a;
   auto* a = new Allocator;
   if (FAILED(real<&D::CreateCommandAllocator>(g_device.Get(), type, IID_PPV_ARGS(&a->right)))) EYES_NOTE("no second command allocator");
+  a->left = allocator;
   g_allocators.set(allocator, a);
   EYES_AFTER(allocator, A, Reset, [](A* self, HRESULT hr) {
     if (auto* own = g_allocators.find(self); own && own->right && SUCCEEDED(hr)) let_go(*own), real<&A::Reset>(own->right.Get());
   });
   watch(allocator, [](void* p) {
     auto* gone = static_cast<Allocator*>(p);
+    g_allocators.drop(gone->left, gone);
     let_go(*gone), gone->right.Reset();
   }, a);
   return a;
@@ -1434,6 +1438,7 @@ void created_list(L* list, A* allocator, ID3D12PipelineState* pipeline, bool ope
   watch(list, [](void* p) {
     Gate gate;
     auto* gone = static_cast<List*>(p);
+    g_lists.drop(gone->left, gone);
     gone->active = false, gone->right.Reset(), gone->left = nullptr;
     gone->scratch.Reset();  // its allocators hold it too
   }, l);

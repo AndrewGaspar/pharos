@@ -136,6 +136,7 @@ Res* add_resource(ID3D12Resource* left, const How& how, D3D12_RESOURCE_STATES st
     Gate gate;
     auto* gone = static_cast<Res*>(p);
     gone->gone = true;
+    g_resources.drop(gone->left, gone);
     if (gone->memory) {
       std::lock_guard guard(g_buffers_lock);
       std::erase(gone->memory->placed, gone);
@@ -314,6 +315,7 @@ void add_descriptors(ID3D12DescriptorHeap* heap, const D3D12_DESCRIPTOR_HEAP_DES
   watch(heap, [](void* p) {
     Gate gate;
     auto* gone = static_cast<Descriptors*>(p);
+    g_descriptors.drop(gone->left, gone);
     gone->live = false, gone->right.Reset(), gone->right_cpu = gone->right_gpu = 0;
   }, h);
 }
@@ -459,9 +461,12 @@ HRESULT WINAPI create_heap(D* self, const D3D12_HEAP_DESC* d, REFIID id, void** 
   if (t_alone) return hr;
   if (auto* h = made<ID3D12Heap>(hr, out)) {
     auto* m = new Memory;
-    m->desc = *d, m->cached = cached;
+    m->left = h, m->desc = *d, m->cached = cached;
     g_memory.set(h, m);
-    watch(h, [](void* p) { static_cast<Memory*>(p)->right.Reset(); }, m);
+    watch(h, [](void* p) {
+      auto* gone = static_cast<Memory*>(p);
+      g_memory.drop(gone->left, gone), gone->right.Reset();
+    }, m);
   }
   return hr;
 }
@@ -563,6 +568,11 @@ HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* 
   auto* own = new Res;
   own->left = r.right.Get(), own->desc = r.desc;
   g_resources.set(own->left, own);
+  watch(own->left, [](void* p) {
+    auto* gone = static_cast<Res*>(p);
+    gone->gone = true;
+    g_resources.drop(gone->left, gone);
+  }, own);
   r.written = true;
   return hr;
 }
@@ -580,6 +590,10 @@ void feeds(ID3D12Resource* to, ID3D12Resource* from) {
 }
 ID3D12Resource* twin_of(ID3D12Resource* resource) {
   auto* r = res_of(resource);
+  return r ? r->twin() : nullptr;
+}
+ID3D12Resource* twin_if_known(ID3D12Resource* resource) {
+  auto* r = g_resources.find(resource);
   return r ? r->twin() : nullptr;
 }
 Res* res_at(UINT64 va) {
@@ -759,10 +773,11 @@ void hook_device(D* device) {
     ON(CreateQueryHeap, [](D*, HRESULT hr, const D3D12_QUERY_HEAP_DESC* d, REFIID, void** out) {
       if (auto* h = made<ID3D12QueryHeap>(hr, out); h && d->Type == D3D12_QUERY_HEAP_TYPE_OCCLUSION) {
         auto* q = new Queries;
-        q->desc = *d;
+        q->left = h, q->desc = *d;
         watch(h, [](void* p) {
           Gate gate;
-          static_cast<Queries*>(p)->gone = true, static_cast<Queries*>(p)->right.Reset();
+          auto* gone = static_cast<Queries*>(p);
+          gone->gone = true, g_queries.drop(gone->left, gone), gone->right.Reset();
         }, q);
         {
           std::lock_guard guard(g_all_lock);

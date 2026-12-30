@@ -64,8 +64,8 @@ Moves published();
 Moves moving();                    // what is in use
 void move_by(const Moves& moves);  // only when the GPU is done with all that was moved by others
 
-// Object pointer to record. Readers never wait. A record stays after its object is gone, and a new object at the
-// same address replaces it.
+// Object pointer to record. Readers never wait. A record stays after its object is gone, but isn't found any more: the next object at that address may come
+// from a call that isn't followed (a swapchain's buffer), and must not be taken for the old one.
 template <class T, size_t N>
 class Map {
   std::atomic<const void*> keys_[N]{};
@@ -94,6 +94,11 @@ class Map {
       return true;
     }
   }
+  void drop(const void* k, T* v) {  // the object is gone. Not if another one's record is there already
+    std::lock_guard guard(lock_);
+    for (size_t i = place(k); keys_[i].load(std::memory_order_relaxed); i = (i + 1) % N)
+      if (keys_[i].load(std::memory_order_relaxed) == k) return void(values_[i].compare_exchange_strong(v, nullptr, std::memory_order_acq_rel));
+  }
 };
 
 // Each hook's own part runs inside one, so that 3D can be switched while no thread is in such a part. Coming in costs no
@@ -111,6 +116,7 @@ class ClosedGate {  // no other thread is in, and none comes in
 
 struct Res;
 struct Memory {  // an ID3D12Heap
+  ID3D12Heap* left{};
   D3D12_HEAP_DESC desc{};    // as the game asked for it
   bool cached{};
   ComPtr<ID3D12Heap> right;  // made with the first resource in it that the GPU writes
@@ -199,6 +205,7 @@ struct Pipeline {
   std::vector<rows::Slot> simulates;  // where it writes, if it is a pass of the particles' simulation that both eyes may share
 };
 struct Queries {
+  ID3D12QueryHeap* left{};
   ComPtr<ID3D12QueryHeap> right;  // visibility only
   D3D12_QUERY_HEAP_DESC desc{};
   std::atomic<bool> gone{};
@@ -221,6 +228,7 @@ void hook_swapchains();
 std::string described(const Res& r);  // name, size and format, for the log
 Res* res_of(ID3D12Resource* resource);  // makes a record for one not seen being made
 ID3D12Resource* twin_of(ID3D12Resource* resource);  // nullptr: none
+ID3D12Resource* twin_if_known(ID3D12Resource* resource);  // the same for a pointer that may be to one that is gone: it is only looked up
 unsigned scratches();
 Res* res_at(UINT64 va);
 UINT64 right_va(UINT64 va);         // the same address where the GPU writes nothing
