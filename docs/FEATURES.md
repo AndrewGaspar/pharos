@@ -874,7 +874,7 @@ table in every game, with about the same experience. This page is written by `sc
 **Known problems:**
 
 - **DLSS Frame Generation:** The unmodified game can crash when DLSS generation is switched off from 6x: two of four tries (r1, r7)
-- **Frame generation in 3D:** At 3x one picture showed small smudges beside the rigging while turning, in both eyes. Not known whether a generated picture causes them.
+- **Frame generation in 3D:** At 3x one picture showed small smudges beside the rigging while turning, in both eyes. Not known whether a generated picture causes them; r28's turn past other ropes showed none, generated or not.
 
 <details><summary>Notes and evidence</summary>
 
