@@ -28,6 +28,7 @@ yours and net=quiver-only, without a graphics profile; it has display=3840x2160@
 What the rule costs: the same `flat` with a build that has the old one and the window off throughout (the old rule's risky copies are
 only made with the window on): --mod build/mod-v43 --tag old flat head.mode=off
 Exit: 0 done (read report.txt), 1 trouble, 3 somebody plays, 5 a hang, 6 a counter isn't 0."""
+import hang_record
 import argparse, hashlib, json, math, os, re, shlex, shutil, subprocess, sys, threading, time
 from pathlib import Path
 here = Path(__file__).resolve().parents[2]
@@ -274,6 +275,7 @@ class Launch:
         self.check()
         if code: raise Stop(1, "not in the story: " + text.strip()[-300:])
         self.pause(4); self.home = self.where()
+        (self.dir / "replay.txt").write_text((r := hang_record.replay()) + "\n"); say(r)
         say(f"in the world after {time.time() - self.began:.0f} s; " + re.sub(r"\s+", " ", self.head())[:400])
     def stand(self): self.look("stand", 12)
     def turn(self): self.around("turn")
@@ -302,7 +304,12 @@ class Launch:
         self.riding = self.held("ride", 12) > 7.5
         if self.riding: self.do("key", I, "e", "--hold", 600); self.pause(3); self.shot("dismounted")
         else: self.note("on foot, by the speed: is x (held) and then e right for the mount?", True)
-    def go(self, *place): self.do("teleport", I, *place, timeout=180); self.pause(5)
+    def go(self, *place):
+        try: self.do("teleport", I, *place, "--tolerance", 3, timeout=180)
+        except Stop as e:  # the player climbs or the camera still moves by itself: once more
+            if e.code != 1: raise
+            self.pause(4); self.do("teleport", I, *place, "--tolerance", 5, timeout=180)
+        self.pause(5)
     def market(self): self.step("teleport", lambda: self.go("alexandria-port")); self.around("market")
     def hall(self):
         self.step("teleport far", lambda: self.go("siwa-buried-hall")); self.look("hall", 12); self.around("hall-turn", -5); self.held("hall-walk", 4)

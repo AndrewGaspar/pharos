@@ -11,7 +11,9 @@ side, VSync and caps off, at one spot in Discovery Tour. A LAUNCH is one start o
           half, auto, 3D off and on while it runs, without Frame Generation. Compared with window Quality            about 9
   widthfg   a start in 3D with eye_size=width: Frame Generation's library is loaded, 3D off and on without a pause, then its own pictures  about 5
   widthfsr  a start with FSR, window Quality and width Quality                                                       about 4
-  package   a finished release package with the settings it ships, only 3D on and Quality set: does eye_size=auto take half the width, 3D off and on  about 3
+  package   a finished release package with the settings it ships, only 3D on and Quality set: does eye_size=auto take half the width, 3D off and on,
+          Frame Generation off and on; with the Sight layer, as in Quiver's own launches                             about 4
+  replay    the same with QUIVER_REPLAY_CAPTURE_SOCKET set to a socket nobody listens at: does the layer's device for recordings work   about 4
 Several go one after the other; the first that doesn't end well is the last. GPU time = the GPU's use x the frame time.
 It starts only what tools/lab/hang_record.py lets through (see tools/lab/marker-look), with the settings of the profile the hang was
 found with. A new NVIDIA Xid, no picture for 3 s (10 s while NVIDIA's library for Frame Generation loads) or no frame rate in the
@@ -35,7 +37,7 @@ W, H = 3840, 2160
 base = hang_record.person | {"stereo.eye_size": "window", "reflex.fps_limit": "0"}
 starts = {"sizes": {}, "switch": {"stereo.eye_size": "half"}, "fg": {"fg.mode": "d3d12", "fg.enabled": "1"},
           "fsr": {"upscaler.backend": "fsr", "stereo.eye_size": "half", "upscaler.quality": "native"},
-          "width": {"fg.mode": "off"}, "widthfg": {"stereo.eye_size": "width", "fg.mode": "d3d12", "fg.enabled": "0"}, "widthfsr": {"upscaler.backend": "fsr"}, "package": {}}
+          "width": {"fg.mode": "off"}, "widthfg": {"stereo.eye_size": "width", "fg.mode": "d3d12", "fg.enabled": "0"}, "widthfsr": {"upscaler.backend": "fsr"}, "package": {}, "replay": {}}
 scale = {"native": 1, "quality": .667, "balanced": .58, "performance": .5}
 p = argparse.ArgumentParser(add_help=False)
 for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), ("out", here / "build/half-check"), ("gate", "~/.cache/pharos-hang/out"),
@@ -203,11 +205,12 @@ def stalled(text, waited):  # what the log says since the world came: None, "wai
     loads = text.rfind("fg12: D3D12CreateDevice", 0, i)  # NVIDIA's library loads: DLSS then waits for it, 6.8 s in r35
     if loads < 0 or "(init thread, " in text[loads:i]: return "hang"
     return "over" if "last step: going on after" in text[i:] else "wait" if waited < 7 else "hang"
+extra = {"package": ["sight=on"], "replay": ["sight=on", "env.QUIVER_REPLAY_CAPTURE_SOCKET=/tmp/none/replay.sock"]}  # the instance's, for that launch only
 class Launch:
     def __init__(self, name):
         self.name, self.dir, self.set, self.steps = name, out / name, base | starts[name], []
         self.passed = self.set
-        if name == "package":  # the rest is the package's own; auto and nothing else is what this looks for
+        if name in extra:  # the rest is the package's own; auto and nothing else is what this looks for
             self.passed = {"stereo.mode": "sbs", "upscaler.quality": "quality"}; self.set = self.passed | {"stereo.eye_size": "auto"}
         if self.dir.exists(): shutil.rmtree(self.dir)  # only the last try of a launch is kept
         self.dir.mkdir(parents=True)
@@ -257,6 +260,7 @@ class Launch:
         if why := free(): raise Stop(3, "not free: " + why)
         if why := short(): raise Stop(1, why)
         threading.Thread(target=self.guard, daemon=True).start()
+        if self.name in extra: self.do("edit", I, *extra[self.name])
         self.do("up", I, timeout=300)
         self.do("set", I, *(f"aco:[Graphics]{v}" for v in ("VSyncMode=0", "RefreshRate=165", "WindowMode=3", f"FullscreenWidth={W}", f"FullscreenHeight={H}", "MaxFPS=0")))
         runs = lambda: {d.name for d in (root / "runs").glob("r*")}
@@ -272,7 +276,19 @@ class Launch:
         self.seen_at, self.quiet, self.world = time.time(), len(self.log()), True
         self.there()
         say(f"{self.folder.name}: at the spot after {time.time() - self.began:.0f} s")
-    def there(self): self.do("teleport", I, *a.spot.split(), timeout=150); self.pause(3)
+        (self.dir / "replay.txt").write_text((r := hang_record.replay()) + "\n"); say(r)
+    def there(self): self.go(*a.spot.split())
+    def go(self, *place):
+        for last in (False, False, True):
+            code, text = lab("teleport", I, *place, timeout=150); self.check()
+            if not code: break
+            turned = "camera at yaw" in text  # the player is there, and the camera isn't quite: it turns by itself for a while after a menu or a walk
+            if not turned and (last or "fail unstable" not in text): raise Stop(1, f"teleport: {text.strip()[-300:]}")
+            if self.steps: self.steps[-1]["notes"].append("put back again: " + re.sub(r"(?s).*(camera at yaw [^:]*|fail unstable).*", r"\1", text))
+            if last: break
+            if not turned: self.do("key", I, "c")  # while the player climbs, the game takes no new place: let go first
+            self.pause(3)
+        self.pause(3)
 
     def step(self, name, off=False, **change):  # section_key=value: set, and wait until the frames have the size it means
         change = {k: v for name, v in change.items() if self.set.get(k := name.replace("_", ".", 1)) != v}
@@ -330,6 +346,7 @@ class Launch:
         if m := re.search(r"ACOrigins\.exe +(\d+)MiB", sh("nvidia-smi", timeout=20)[1]): self.steps[-1]["notes"].append(f"video memory: {m[1]} MiB")
         for i in range(pictures): self.still = self.shot(f"still{i}")
     def walk(self):
+        lab("turn", I, (float(a.spot.split()[3]) + 180) % 360); self.check(); self.pause(2)  # not up the sphinx, which stands in front; near enough will do
         self.do("key", I, "w", "--down")
         try: self.steps[-1]["walk"] = self.measure(8, lambda: self.shot("walk"))
         finally: lab("key", I, "w", "--up")
@@ -383,7 +400,7 @@ class Launch:
         self.step("width quality", stereo_eye_size="width"); self.there(); self.jitter(); self.stand(2, 10); self.screen("map", "m"); self.screen("menu", "Escape"); self.walk()
         self.steps[-1]["notes"].append("the patch: " + ", ".join(f"{k} {v}" for k, v in self.eyewidth().items() if k != "jitter"))
         self.step("window quality again", stereo_eye_size="window"); self.there(); self.stand(1, 10); self.walk()
-        self.do("teleport", I, "alexandria-port", timeout=150); self.pause(6)
+        self.go("alexandria-port"); self.pause(3)
         for name, eye in (("harbour window", "window"), ("harbour width", "width"), ("harbour window again", "window")):
             self.step(name, stereo_eye_size=eye); self.stand(1, 6)
         for name, change in (("half", {"stereo_eye_size": "half"}), ("auto", {"stereo_eye_size": "auto"}), ("3D off", {"stereo_mode": "off"}), ("3D on", {"stereo_mode": "sbs"})):
@@ -398,11 +415,24 @@ class Launch:
         self.stand(1, 8); self.rates(s, since)
         if not re.search(r"stereo: Frame Generation in 3D: on\b", self.log()): self.wrong("the log doesn't say Frame Generation runs in 3D")
         self.generated()
+    def layer(self):  # what Quiver's layer in the game says about its device
+        lines = [l for f in ("game.log", "gamescope.log") if (self.folder / f).exists() for l in (self.folder / f).read_text(errors="replace").splitlines() if "quiver-sight" in l]
+        waits, notes = [l for l in lines if "stream capture: can't connect to" in l], self.steps[-1]["notes"]
+        bad = [l for l in lines if re.search("stream capture:|again without|panic", l) and l not in waits]
+        notes += [f"the layer: {l[:260]}" for l in lines[:12]]
+        if not lines: self.wrong("the Sight layer wrote nothing: is it loaded?")
+        if bad: self.wrong("the layer: " + " | ".join(bad)[:500])
+        if self.name == "replay" and not waits: self.wrong("the layer doesn't say that it looks for the recorder: its device for recordings wasn't tried")
+        if self.name != "replay" and waits: self.wrong("the layer looks for a recorder though it shouldn't")
+        notes += [f"game.log: {l[:260]}" for l in (self.folder / "game.log").read_text(errors="replace").splitlines() if re.search(r"VK_ERROR|DEVICE_LOST|^err:", l)][:10]
+    def replay_(self): self.package_()
     def package_(self):
         if "\neye_size=auto\n" not in (mod / "pharos.ini").read_text(): self.steps.append({"name": "start", "set": dict(self.set), "wrong": ["the package doesn't ship eye_size=auto"], "notes": [], "from": 0}); return
-        self.step("as shipped"); self.stand(1, 8); self.walk()
+        s = self.step("as shipped"); self.layer(); since = len(self.log()); self.stand(1, 8); self.rates(s, since); self.walk()
         for name, mode in (("3D off", "off"), ("3D on", "sbs")): self.step(name, stereo_mode=mode); self.pause(3); self.shot("still")
-        self.stand(1, 8)
+        self.there(); self.stand(1, 8)
+        self.step("Frame Generation off", fg_enabled="0"); self.stand(1, 8)
+        s = self.step("Frame Generation on", fg_enabled="1"); since = len(self.log()); self.stand(1, 8); self.rates(s, since)
         for x in self.steps:
             if any("stood still" in n for n in x["notes"]): x["wrong"].append("a pause of more than 3 s")
     def widthfsr_(self):
@@ -453,7 +483,7 @@ class Launch:
         if self.steps:
             loads = re.findall(r"(?m)^([\d:.]+) .*NVSDK_NGX_D3D12_Init -> (\w+ \([\d.]+ s\))", text); mode = self.set.get("fg.mode")
             self.steps[-1]["notes"].append(f"Frame Generation's library was loaded {len(loads)} times" + "".join(f"; {t} {how}" for t, how in loads))
-            if self.name in ("widthfg", "package") and len(loads) != 1 or mode == "off" and loads: self.steps[-1]["wrong"].append(f"Frame Generation's library was loaded {len(loads)} times")
+            if self.name in ("widthfg", *extra) and len(loads) != 1 or mode == "off" and loads: self.steps[-1]["wrong"].append(f"Frame Generation's library was loaded {len(loads)} times")
         if self.steps: self.steps[-1]["notes"] += [f"log, {n} times: {l[-220:]}" for n, l in list(bad.values())[:15]]
         kernel = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(self.began)}")[1]
         (self.dir / "kernel.log").write_text("\n".join(l for l in kernel.splitlines() if re.search("NVRM|nvidia|Xid", l)) + "\n")
@@ -480,6 +510,10 @@ class Launch:
             except Exception as e: say(f"not everything was kept: {e}")
             lab("kill", I, timeout=60); code, text = lab("down", I, timeout=120)
             if code and '"container_up": true' in lab("show", I)[1]: say("THE INSTANCE IS NOT DOWN: " + text.strip()[-300:]); result = result or 1
+            if self.name in extra:
+                code, text = lab("edit", I, "sight=off", *(f"{x.split('=')[0]}=" for x in extra[self.name] if x.startswith("env.")))
+                if code or "REPLAY_CAPTURE" in (m := lab("show", I)[1]) or 'sight = true' in m: say(f"SET {I} BACK YOURSELF: sight=off and no QUIVER_REPLAY_CAPTURE_SOCKET: " + text.strip()[-200:]); result = result or 1
+                else: say(f"{I}: the Sight layer is off again and the variable isn't set")
         say(f"launch {self.name}: {'done' if not result else 'not finished'} after {time.time() - self.began:.0f} s, {sum(len(s['wrong']) for s in self.steps)} things to look at")
         return result
 
