@@ -694,6 +694,7 @@ if [[ $what != load ]]; then
   [[ $(left more) == "$(left more-unasked)" ]] || bad "recording a frame changes the left eye"
   same more more-beside 3 || bad "matrices that carry an object, or places from a compute pass, aren't the right eye's"
   said more 'eyes: lamps, row 28: no matrix to clip space, left alone' || bad "a row that holds no matrix isn't noticed"
+  said more 'left a block alone' && bad "an odd third row of a matrix, which no shader reads, keeps the whole block from moving"
   said more "its depth isn't the main projection's" && bad "a matrix with the main projection isn't recognised as one"
   said more 'a shared one .planted picture, a texture 64x36x1, format 28' || bad "the log doesn't name what only the left eye fills"
   python3 -I "$root/tools/lab/eyes-recorded" "$work/more" || bad "the recorded frame isn't what was drawn"

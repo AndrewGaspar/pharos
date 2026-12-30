@@ -257,7 +257,7 @@ bool runs_once(List& l) {
   if (l.pipeline && l.pipeline->once.kind == rows::streaming && g_set.streaming_check && s.root) particles::look(*l.pipeline, *s.root, s.values);
   if (l.pipeline && !l.pipeline->once.writes.empty() && particles::on(l.pipeline->once.kind)) {
     if (l.shared.kind != l.pipeline->once.kind) settle(l);
-    if (l.type != D3D12_COMMAND_LIST_TYPE_DIRECT || l.predicated || !s.root) EYES_NOTE("a pass that could run once is on another kind of list, or under a condition: it runs for both eyes (%s)", l.pipeline->shaders.c_str());
+    if (l.type != D3D12_COMMAND_LIST_TYPE_DIRECT || l.predicated || !s.root) EYES_NOTE_OF(l.pipeline->once.kind, "a pass that could run once is on another kind of list, or under a condition: it runs for both eyes (%s)", l.pipeline->shaders.c_str());
     else if (particles::take(l.shared, *l.pipeline, *s.root, s.values)) return true;
   }
   settle(l);

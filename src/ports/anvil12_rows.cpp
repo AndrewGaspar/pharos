@@ -246,6 +246,11 @@ bool coordinates_only(const char* who, const float* before, float* block, const 
   for (const auto& moved : fields)
     for (UINT i = moved.at; i < moved.at + moved.vectors * 4u; ++i) {
       if (!memcmp(&block[i], &before[i], 4) || camera::plausible(before[i], block[i], distance)) continue;
+      // A view-projection is known by its other three rows. A shader that needs no depth may leave anything in the third, and that stays what it was.
+      if (moved.kind == camera::Kind::rows && moved.vectors == 4 && (i - moved.at) / 4 == 2) {
+        memcpy(block + moved.at + 8, before + moved.at + 8, 16);
+        continue;
+      }
       static std::atomic<unsigned> logged;
       if (logged++ < 32) {
         const auto* rule = mover(rules, fields, i & ~3u);

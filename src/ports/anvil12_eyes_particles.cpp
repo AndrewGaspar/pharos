@@ -20,7 +20,8 @@
 //
 // The right list only begins when the left one is through. So each time that a list hands something over it takes the place in that buffer behind the last
 // one: at the same place the right list would find the later contents already at the first. Every list begins at the front again. That counts on two
-// things: a list is submitted directly before its right one (execute() in anvil12_eyes_lists.cpp), and all lists of a kind go to one queue (check()).
+// things: a list is submitted directly before its right one (execute() in anvil12_eyes_lists.cpp), and all lists of a kind go to one queue. check() sees
+// a second queue only when a list goes there: that submission still runs as recorded, and from the next pass on nothing of this kind is shared.
 #include <algorithm>
 
 #include "core/kept.h"
@@ -240,7 +241,7 @@ bool take(Shared& s, const Pipeline& pipeline, const Root& root, const std::vect
   std::vector<Shared::Seen> seen;
   for (const auto& slot : pipeline.once.writes) {
     const auto found = find(slot, root, values);
-    if (!found.range.res) return EYES_NOTE("a pass of %s (%s) writes to u%u/space%u, which is no buffer with a copy: it runs for both eyes", names[kind], pipeline.shaders.c_str(), slot.base, slot.space), false;
+    if (!found.range.res) return EYES_NOTE_OF(kind, "a pass of %s (%s) writes to u%u/space%u, which is no buffer with a copy: it runs for both eyes", names[kind], pipeline.shaders.c_str(), slot.base, slot.space), false;
     seen.push_back(found), seen.back().kind = kind;
     const auto same = std::find_if(ranges.begin(), ranges.end(), [&](const Range& r) { return r.res == found.range.res; });
     if (same == ranges.end()) ranges.push_back(found.range);
@@ -248,10 +249,10 @@ bool take(Shared& s, const Pipeline& pipeline, const Root& root, const std::vect
   }
   const UINT64 bytes = total(ranges);
   auto& room = s.rooms[kind];
-  if (room.all + bytes > most()) return EYES_NOTE("%s has %.1f MB to copy in one list, too much: it runs for both eyes", names[kind], double(room.all + bytes) / 1048576), false;
+  if (room.all + bytes > most()) return EYES_NOTE_OF(kind, "%s has %.1f MB to copy in one list, too much: it runs for both eyes", names[kind], double(room.all + bytes) / 1048576), false;
   if (!room.buffer || room.buffer->GetDesc().Width < room.used + bytes) {  // the one that this list has had until now stays as it is: the right list reads from it
     auto made = room_for(kind, room.used + bytes);
-    if (!made) return EYES_NOTE("no memory to share %s: it runs for both eyes", names[kind]), false;
+    if (!made) return EYES_NOTE_OF(kind, "no memory to share %s: it runs for both eyes", names[kind]), false;
     if (made != room.buffer) room.buffer = std::move(made), room.used = 0;
   }
   s.pending = std::move(ranges), s.kind = kind;

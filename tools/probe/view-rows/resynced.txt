@@ -67,6 +67,7 @@ watch compose ComposeUICompute,ComposeUIComputeCalib*,ComposeUIComputeColorblind
 look       3  196    0                                                    MPHPrecomputeInstanceMVP*
 look       3  2668   22                                                   HairStrandsComputeLighting*
 look       3  520    4,6,7                                                SplashGPUSpawnBirth
+look       5  92     0                                                    CalculateBlurParams*
 look       4  32     0                                                    ClusteredDecalsCullCluster,ClusteredDecalsCullHighCluster
 look       4  48     0                                                    ClusteredDecalsCullZSection
 # Only the place from which the depth pyramid is asked: whether a thing counts as hidden, nothing else. Without them the right eye loses pieces

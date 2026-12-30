@@ -226,6 +226,13 @@ void note(std::atomic<unsigned>& count, const char* fmt, ...) __attribute__((for
     if (!count_.load(std::memory_order_relaxed)) /* only read after the first time: threads would fight over it */ \
       ::anvil12::eyes::note(count_, __VA_ARGS__); \
   }())
+// The same once for each kind of what runs once for both eyes: a word about the splashes must not hide the one about the streaming.
+#define EYES_NOTE_OF(kind, ...)                              \
+  ([&] {                                                     \
+    static std::atomic<unsigned> counts_[rows::kinds];       \
+    if (!counts_[kind].load(std::memory_order_relaxed))      \
+      ::anvil12::eyes::note(counts_[kind], __VA_ARGS__);     \
+  }())
 
 void hook_device(ID3D12Device* device);
 void hook_list(ID3D12GraphicsCommandList* list);

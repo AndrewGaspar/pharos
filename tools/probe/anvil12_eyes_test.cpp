@@ -1180,9 +1180,12 @@ int picture(UINT frames, double stand, const char* file) {
       for (int i = 0; i < 3; ++i) own[80 + i] = float(there.eye[i]), own[84 + i] = float(before.eye[i]);
       const UINT whole[4] = {3, 1, 4, 1};  // no matrix: such a row must stay
       memcpy(own + 112, whole, sizeof(whole));
-      // Rows 6 to 9: where the frame before saw a place, as Resynced's motion blur asks it. The third row is in no use there and here.
+      // Rows 6 to 9: where the frame before saw a place, as Resynced's motion blur asks it. The third row is in no use there and here: it holds a whole number
+      // for a coordinate, or what is no number.
       const M was = lens(fx * f.zoom_before, fy * f.zoom_before, 0, 0) * before.to_view();
       for (int i = 0; i < 16; ++i) own[24 + i] = float(was.m[i / 4][i % 4]);
+      const UINT odd[2] = {7, 0x7fc00000};
+      memcpy(own + (frame % 2 ? 35 : 33), odd + (frame % 2 ? 0 : 1), 4);
     }
     const UINT simulates_at = 851968 + (frame % 16) * 8192;
     if (drops_of || streams) {
