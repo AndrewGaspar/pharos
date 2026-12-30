@@ -387,7 +387,10 @@ game started on *Automatic*: X had no main monitor, the first was the 5120x1440 
 filled a corner of the 3840x2160 monitor until they refocused the window (reported, with the log). That made Wine move the window, and Origins sets its
 display up again when its window has come to another monitor (static: WM_MOVE and WM_WINDOWPOSCHANGED, 0xa60f4c and 0xa60f00, to 0xa6c690 and 0xa4c520). So when the game
 covers the monitor Wine has it on, the compositor shows it on another one and both sides know that for 1.5 s on end, Pharos puts the window onto the shown monitor
-itself. Only while it is the foreground window, without activating it, at most twice a start and 5 s apart, never for a smaller window; each time `pharos.log` has a line. The monitor and
+itself. Only while it is the foreground window, without activating it, at most twice a start and 5 s apart, never for a smaller window, also in 2D; each time `pharos.log` has a line. With a stand-in that makes Origins' display calls and answers a move as described (nested HypXRland on the AMD card, monitors side by side as
+the player's, 30 December 2026): without it the game stays at 1920x1080 in a part of the 3D monitor for the whole run (14 s) and flat; with it one move, 2 s after the game's window came up, and the picture fills the
+monitor at 3840x2160 with 3D on 1.2 to 1.5 s later (4 runs). A terminal that had the keyboard focus kept it. Wine still named the game as the foreground window then, so
+that condition is only as good as Wine's knowledge. Not run in the game yet, nor with one monitor. The monitor and
 size for a launch are still Quiver's to set (its DISPLAY-PROFILES.md).
 
 An older stand-in changed the main monitor's mode itself, which Origins doesn't do. Its pictures sat unscaled at 0,0, or up
@@ -670,7 +673,7 @@ last seen beside the obstacle stands in. The flat HUD lies on the glass (next pa
 everything on a plane 2.5 m ahead. Through v45 that camera got the eyes' offsets like the scene's, so the HUD stood in front of the glass: with
 32.5 mm and 4 m by 6 of 1920 pixels in each eye. With the head window the offsets are larger and follow the viewer: 128 mm and 5.05 m, from a
 player's log, give 34 pixels (computed), and the level badge at the right edge was partly outside the left eye's picture (reported). Now that camera
-is the same for both eyes; the crosshair still takes the scene's depth by itself. Odyssey's HUD camera was always left alone.
+is the same for both eyes, except with `convergence=0`: parallel eyes put the whole scene in front of the display, where a HUD on it would look farthest away. The crosshair still takes the scene's depth by itself. Odyssey's HUD camera was always left alone.
 
 A quarter-resolution history holds newly visible foreground depth for 120 ms and eases back
 as an obstruction clears. Stereo replay uses the same history for both eyes. The icon batch
