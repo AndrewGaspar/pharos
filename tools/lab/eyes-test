@@ -682,6 +682,26 @@ map_icons() {
   on_map map-full 1 'fault=full' --never > "$work/map-full.txt" || true
   [[ $(wc -l < "$work/map-full/map.txt") == 200 ]] && ! awk '{ sub(/\r$/, "") } $1 >= 25 && (/[ :]-( |:|$)/ || !/0:0 \| 0:0$/) { print; bad = 1 } END { exit !bad }' "$work/map-full/map.txt" || bad "without room for the interface's bytes some of it is missing, or the menu moves"
   said map-full 'the map is closed; [1-9][0-9]* times a call .* kept, 0\.[0-3] at most' || bad "the interface's bytes outgrow their room, or that never came to the test"
+  # The interface written down while its calls are recorded as ours: the recording holds the game's own calls, the same as without the option, and the icons still lie on the land.
+  local recorded="$set interface_keep=1 interface_frames=18"  # frames 81 to 98: from 100 on it is play
+  EYES_SCRIPT='64:interface=7' run map-recorded-off "$recorded" picture 200 0 eye
+  set=$recorded EYES_SCRIPT='64:interface=7' on_map map-recorded 1 'report=50' && [[ $(left map-recorded) == "$(left map)" ]] || bad "writing the interface down changes the map"
+  said map-recorded "the world map's icons on its land: on, [1-9][0-9]* calls" || bad "no call was recorded as ours while the interface was written down"
+  for f in map-recorded-off map-recorded; do said $f 'the interface is written down: 18 frames, .* 0 files failed' || bad "$f: the interface isn't written down whole"; done
+  python3 -I - "$work/map-recorded-off/interface-7/frames.jsonl" "$work/map-recorded/interface-7/frames.jsonl" <<'PY' || bad "with the map's icons on its land the recording of the interface isn't the game's"
+import json, sys
+# What the calls read, by content (a buffer's name is its content's sum), without the numbers that tell resources apart. Nothing of that may be unknown: two unknowns are equal too.
+# This scene's elements have no list and no textures, so the log's own count of unknown things isn't 0 here.
+def call(c):
+    good = isinstance(c["block"], list) and len(c["block"]) == 37 and c["draws"] and all(isinstance(c[k], dict) and c[k]["buffer"] != "unknown" for k in ("vertices", "indices", "instances"))
+    views = [{k: v for k, v in c[n].items() if k != "resource"} if isinstance(c[n], dict) else c[n] for n in ("vertices", "indices", "instances")]
+    return bool(good), [c["draws"], c["block"], c["layout"], c["target"][:3], c["viewport"], c["scissor"], *views]
+off, on = ([(f["frame"], [call(c) for c in f["calls"]]) for f in map(json.loads, open(p))] for p in sys.argv[1:])
+unknown = [sum(not good for _, calls in run for good, _ in calls) for run in (off, on)]
+most = max((len(what[0]) for _, calls in off for _, what in calls), default=0)
+print(f"map-recorded: {len(off)} and {len(on)} frames, {sum(len(c) for _, c in off)} and {sum(len(c) for _, c in on)} calls, at most {most} draws in one, not known in {unknown[0]} and {unknown[1]}")
+sys.exit(not (len(off) == 18 and off == on and unknown == [0, 0] and most == 8 and all(60 <= n < 100 for n, _ in off)))
+PY
   # In several submissions nobody can sort them: noticed after the first frame, and then all stays.
   on_map map-split 2 '' --never > "$work/map-split.txt" || true
   said map-split 'the interface comes in several submissions' || bad "nobody notices that the map's calls come in several submissions"
