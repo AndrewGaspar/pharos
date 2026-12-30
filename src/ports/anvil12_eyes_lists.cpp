@@ -64,12 +64,14 @@ struct List {
   std::vector<Sum> sums;
   ComPtr<ID3D12Resource> scratch;
   bool rays{};               // builds for ray tracing or traces
+  bool traces{}, builds{}, rebuilds{};  // rebuilds: builds after it has traced
   bool gbuffer{};            // draws into the five targets of the G-buffer
   std::vector<UINT> copies;  // of the motion texture, on request
   std::vector<std::shared_ptr<std::atomic<bool>>> sent;   // set when the second list is submitted
   std::vector<std::shared_ptr<std::atomic<bool>>> turns;  // of generated frames: set when this one is submitted, with the second or without
   std::vector<std::shared_ptr<lamps::Records>> lamps;
   particles::Shared shared;
+  boxes::Items met;  // by rays; with tracing=1 only
   std::vector<hud::Caught> huds;
   bool predicated{};
   std::vector<interface_::Item> items;  // for the recording of the interface, with interface_keep=1 only
@@ -112,7 +114,7 @@ UINT parts_of(DXGI_FORMAT f) {  // depth and stencil are parts of their own
 List* list_of(const void* list) {
   thread_local const void* last{};
   thread_local List* found{};
-  if (list == last && found->left == list) return found;  // else that one is gone, and another list lies there
+  if (found && list == last && found->left == list) return found;  // else that one is gone, and another list lies there
   auto* l = g_lists.find(list);
   if (l) last = list, found = l;
   return l;
@@ -229,7 +231,7 @@ void aim(List& l, UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* targets) {
 }
 void uses(List& l, const Pipeline* p) {
   if (p && p->blurs) motion_blurred();
-  if (p && p->rays) l.rays = true, rays_traced();
+  if (p && p->rays) l.rays = l.traces = true, rays_traced();
 }
 void set_pipeline(List& l, ID3D12PipelineState* pipeline) {
   auto* p = pipeline_of(pipeline);
@@ -305,6 +307,7 @@ void catch_scene(List& l, UINT x, UINT y, UINT z) {
 }
 void WINAPI dispatch(L* self, UINT x, UINT y, UINT z) {
   auto* l = list_of(self);
+  if (l) ++l->met.works;
   const bool once = l && l->active && runs_once(*l);
   real<&L::Dispatch>(self, x, y, z);
   if (!l || !l->active || once) return;
@@ -343,6 +346,7 @@ ID3D12Resource* source(ID3D12Resource* r) {
 }
 void WINAPI execute_indirect(L* self, ID3D12CommandSignature* s, UINT max, ID3D12Resource* args, UINT64 a, ID3D12Resource* count, UINT64 c) {
   auto* l = list_of(self);
+  if (l) ++l->met.works;
   const bool once = l && l->active && runs_once(*l);
   real<&L::ExecuteIndirect>(self, s, max, args, a, count, c);
   if (!l || !l->active || once) return;
@@ -400,9 +404,10 @@ void barriers(List& l, UINT n, const D3D12_RESOURCE_BARRIER* b) {
   for (UINT i = 0; i < n; ++i) {
     auto x = b[i];
     ID3D12Resource **a{}, **c{};
+    if (x.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) x.Aliasing.pResourceBefore = twin_if_known(x.Aliasing.pResourceBefore);  // may be gone. Null: any
     if (x.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) a = &x.Transition.pResource;
     if (x.Type == D3D12_RESOURCE_BARRIER_TYPE_UAV) a = &x.UAV.pResource;
-    if (x.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) a = &x.Aliasing.pResourceBefore, c = &x.Aliasing.pResourceAfter;
+    if (x.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) c = &x.Aliasing.pResourceAfter;
     bool mine = true;  // the state of a shared resource has changed already
     for (auto** r : {a, c})
       if (r && *r) mine = (*r = twin_of(*r)) && mine;
@@ -426,32 +431,6 @@ void barriers2(List& l, UINT32 n, const D3D12_BARRIER_GROUP* g) {
     }
     if (group.NumBarriers) real<&ID3D12GraphicsCommandList7::Barrier>(right<ID3D12GraphicsCommandList7>(l), 1u, &group);
   }
-}
-void structure(List& l, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC& d) {
-  auto* to = res_at(d.DestAccelerationStructureData);
-  if (!to || !to->written) return EYES_NOTE("an acceleration structure without a copy: both eyes share the left one's");
-  auto x = d;
-  x.DestAccelerationStructureData = right_va(d.DestAccelerationStructureData);
-  x.SourceAccelerationStructureData = right_va(d.SourceAccelerationStructureData);
-  x.ScratchAccelerationStructureData = right_va(d.ScratchAccelerationStructureData);
-  std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> parts;
-  if (d.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL) {
-    x.Inputs.InstanceDescs = right_va(d.Inputs.InstanceDescs);
-  } else {
-    for (UINT i = 0; i < d.Inputs.NumDescs; ++i) {
-      auto g = d.Inputs.DescsLayout == D3D12_ELEMENTS_LAYOUT_ARRAY ? d.Inputs.pGeometryDescs[i] : *d.Inputs.ppGeometryDescs[i];
-      if (g.Type == D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES) {
-        g.Triangles.VertexBuffer.StartAddress = right_va(g.Triangles.VertexBuffer.StartAddress);
-        g.Triangles.IndexBuffer = right_va(g.Triangles.IndexBuffer);
-        g.Triangles.Transform3x4 = right_va(g.Triangles.Transform3x4);
-      } else {
-        g.AABBs.AABBs.StartAddress = right_va(g.AABBs.AABBs.StartAddress);
-      }
-      parts.push_back(g);
-    }
-    x.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, x.Inputs.pGeometryDescs = parts.data();
-  }
-  real<&L4::BuildRaytracingAccelerationStructure>(right<L4>(l), &x, 0u, nullptr);
 }
 
 // ---------------------------------------------------------------- visibility queries
@@ -552,7 +531,8 @@ void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
   l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.turns.clear(), l.lamps.clear(), l.huds.clear(), l.items.clear();
   l.bound = {};
   l.shared = {};
-  l.gbuffer = l.rays = l.predicated = false;
+  boxes::begin(l.met);
+  l.gbuffer = l.rays = l.traces = l.builds = l.rebuilds = l.predicated = false;
   l.stage[0] = l.stage[1] = {}, l.heaps[0] = l.heaps[1] = nullptr;
   uses(l, l.pipeline = pipeline_of(l.object = pipeline));
   if (!g_set.stereo) return;
@@ -654,6 +634,8 @@ void WINAPI copy_buffer(L* self, ID3D12Resource* to, UINT64 a, ID3D12Resource* f
   copied_into(self, to);
   if (interface_::keeps())
     if (auto* l = list_of(self)) interface_::copied(l->items, to, a, from, b, n);
+  if (g_set.tracing)
+    if (auto* l = list_of(self)) boxes::copied(l->met, to, a, from, b, n);
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) {
     if (auto records = lamps::on() ? lamps::take(to, a, from, b, n) : nullptr) {
       real<&L::CopyBufferRegion>(l->right.Get(), source(to), a, records->buffer.Get(), 0ull, n);
@@ -686,6 +668,8 @@ void WINAPI copy_whole(L* self, ID3D12Resource* to, ID3D12Resource* from) {
   copied_into(self, to);
   if (interface_::keeps())
     if (auto* l = list_of(self)) interface_::copied(l->items, to, 0, from, 0, ~0ull);
+  if (g_set.tracing)
+    if (auto* l = list_of(self)) boxes::copied(l->met, to, 0, from, 0, ~0ull);
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) real<&L::CopyResource>(l->right.Get(), source(to), source(from));
 }
 void WINAPI resolve_queries(L* self, ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT first, UINT count, ID3D12Resource* to, UINT64 offset) {
@@ -720,14 +704,33 @@ HRESULT WINAPI launch2(IUnknown* self, void* code, UINT x, UINT y, UINT z, UINT 
   return aco::orig<decltype(launch2)>(self, launch_slot2)(self, code, x, y, z, shared, p, n, raw, m);
 }
 // Seen also while 3D is off: with ray tracing it may not come on.
+// The right eye builds nothing: it traces against what the left one has built. Resynced's rays start at places in the world and its CPU lists the
+// things in it, so nothing there hangs on the eye; and it builds only when that changes, so a copy would stay empty after a switch to 3D.
 using Structure = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC;
 using Written = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC;
+// The right eye's rays run after the whole of the left one's list. So a list that traces and then builds would write what they still read, or read it half
+// written: the game's own barriers are for its own order. Hence one for everything before each build and one behind it, on the game's list.
+template <class F>
+void builds(L4* self, F&& work) {
+  if (t_alone) return work();
+  settle(self);
+  rays_traced();
+  auto* l = list_of(self);
+  if (l) l->rays = l->builds = true, l->rebuilds |= l->traces;
+  const bool guard = l && l->active && g_set.fault != Settings::bare;
+  D3D12_RESOURCE_BARRIER all{};
+  all.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+  if (guard) real<&L::ResourceBarrier>(self, 1u, &all);
+  work();
+  if (guard) real<&L::ResourceBarrier>(self, 1u, &all);
+}
 void WINAPI build(L4* self, const Structure* d, UINT n, const Written* w) {
-  if (!t_alone) {
-    rays_traced();
-    if (auto* l = list_of(self)) l->rays = true;
-  }
-  Both<&L4::BuildRaytracingAccelerationStructure, [](List& l, const Structure* d, UINT, const Written*) { structure(l, *d); }>::call(self, d, n, w);
+  if (g_set.tracing && !t_alone && d)
+    if (auto* l = list_of(self)) boxes::built(l->met, *d);
+  builds(self, [&] { real<&L4::BuildRaytracingAccelerationStructure>(self, d, n, w); });
+}
+void WINAPI copy_built(L4* self, UINT64 to, UINT64 from, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE m) {
+  builds(self, [&] { real<&L4::CopyRaytracingAccelerationStructure>(self, to, from, m); });
 }
 std::mutex g_submitting;
 camera::Main g_camera;
@@ -797,10 +800,11 @@ UINT reach(const Rule& rule, UINT size) {
     rows = std::max(rows, s.to + more);
   }
   for (const UINT c : rule.clips) rows = std::max(rows, c + more);
-  for (const auto& s : rule.relatives) {
-    if (s.to >= size / 16) return size;
-    rows = std::max(rows, s.to + 1);
-  }
+  for (const auto* spans : {&rule.relatives, &rule.places})
+    for (const auto& s : *spans) {
+      if (s.to >= size / 16) return size;
+      rows = std::max(rows, s.to + 1);
+    }
   return std::min(rows * 16, size);
 }
 std::atomic<UINT> g_late{};
@@ -1064,6 +1068,14 @@ void write_block(Block& b) {
           for (UINT row = s.from; row <= s.to && (row + 1) * 16 <= b.size; row += s.step)
             if (camera::relative_at(data + row * 4) && std::none_of(fields.begin(), fields.end(), [&](const auto& o) { return row * 4 >= o.at && row * 4 < o.at + o.vectors * 4u; }))
               fields.push_back({row * 4, camera::Kind::relative, 1, false});
+      for (auto* r : on)
+        for (const auto& s : r->places)
+          for (UINT row = s.from; row <= s.to && (row + 1) * 16 <= b.size; ++row) {
+            if (!camera::place_at(data + row * 4) || std::find(b.rows.begin(), b.rows.end(), row) != b.rows.end()) continue;  // or moved already
+            auto* last = fields.empty() ? nullptr : &fields.back();
+            if (last && last->kind == camera::Kind::places && last->at / 4 + last->vectors == row && last->vectors < 255) ++last->vectors;
+            else fields.push_back({row * 4, camera::Kind::places, 1, false});
+          }
       std::erase_if(fields, [&](const camera::Field& f) {  // moved already
         const auto n = std::count_if(b.rows.begin(), b.rows.end(), [&](UINT row) { return row >= f.at / 4 && row < f.at / 4 + f.vectors; });
         if (n && n < f.vectors)
@@ -1364,7 +1376,12 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
   // first such list is already known here, and from it on this frame is the left eye's alone; step() then ends 3D.
   bool rays = false;
   for (UINT i = 0; i < n; ++i)
-    if (auto* l = g_lists.find(lists[i])) rays |= l->rays;
+    if (auto* l = g_lists.find(lists[i])) {
+      rays |= l->rays;
+      // Each right list runs directly behind its left one, so a build in a later list does no harm.
+      if (!g_set.tracing || once || g_set.fault == Settings::trusting || g_set.fault == Settings::bare) continue;
+      if (const auto why = l->rebuilds ? boxes::after : boxes::check(l->met); why != boxes::fine) rays_unfit(why);
+    }
   if (rays) rays_traced();
   const bool twice = g_set.stereo && g_set.submit && !once && (g_set.fault == Settings::rays || !rays_kept_out());
   if (twice && rays && !g_set.tracing) EYES_NOTE("a list with ray tracing runs for the right eye");
@@ -1705,10 +1722,7 @@ void hook_list(L* list) {
     ON(L4, InitializeMetaCommand, [](List&, auto...) { EYES_NOTE("meta commands aren't repeated"); });
     ON(L4, ExecuteMetaCommand, [](List&, auto...) { EYES_NOTE("meta commands aren't repeated"); });
     aco::hook_vtable(p.Get(), slot_of<&L4::BuildRaytracingAccelerationStructure>(), reinterpret_cast<void*>(build));
-    ON(L4, CopyRaytracingAccelerationStructure, [](List& l, UINT64 to, UINT64 from, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE m) {
-      l.rays = true, rays_traced();
-      if (auto* r = res_at(to); r && r->written) real<&L4::CopyRaytracingAccelerationStructure>(right<L4>(l), right_va(to), right_va(from), m);
-    });
+    aco::hook_vtable(p.Get(), slot_of<&L4::CopyRaytracingAccelerationStructure>(), reinterpret_cast<void*>(copy_built));
     ON(L4, SetPipelineState1, [](List& l, ID3D12StateObject* s) {
       l.pipeline = nullptr, l.rays = true, rays_traced();
       EYES_NOTE("a state object's constants have no rules yet");

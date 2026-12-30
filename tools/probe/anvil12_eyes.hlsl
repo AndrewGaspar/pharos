@@ -16,14 +16,13 @@ StructuredBuffer<uint> visible : register(t6);
 RWStructuredBuffer<uint> visible_out : register(u0);
 RWByteAddressBuffer args_out : register(u1);
 RWByteAddressBuffer predicate_out : register(u2);
-RWByteAddressBuffer instances_out : register(u3);
 RWTexture2D<float4> image_out : register(u4);
 RWStructuredBuffer<float4> history_out : register(u5);
 
 float4 view_clip(float3 p) { return float4(dot(scene[32], float4(p, 1)), dot(scene[33], float4(p, 1)), dot(scene[34], float4(p, 1)), dot(scene[35], float4(p, 1))); }
 float3 colour(uint n) { return frac(float3(.61, .37, .83) * (n + 1)) * .8 + .2; }
 
-// Culling: what a view sees, how much to draw, whether to draw one thing at all, and objects for the rays around the eye.
+// Culling: what a view sees, how much to draw, and whether to draw one thing at all.
 [numthreads(1, 1, 1)] void cull() {
   uint n = 0;
   for (uint i = 0; i < small.x; ++i) {
@@ -34,14 +33,6 @@ float3 colour(uint n) { return frac(float3(.61, .37, .83) * (n + 1)) * .8 + .2; 
   // Changes from frame to frame with the view, and between the eyes.
   float4 c = view_clip(objects[63].at);
   predicate_out.Store2(0, uint2(frac(c.x / c.w * 20) > .5 ? 1 : 0, 0));
-  for (uint k = 0; k < 4; ++k) {
-    float3 at = objects[k + 8].at - scene[57].xyz;
-    float s = objects[k + 8].size;
-    instances_out.Store4(k * 64, asuint(float4(s, 0, 0, at.x)));
-    instances_out.Store4(k * 64 + 16, asuint(float4(0, 1, 0, at.y)));
-    instances_out.Store4(k * 64 + 32, asuint(float4(0, 0, s, at.z)));
-    instances_out.Store4(k * 64 + 48, uint4(k | 0xff000000, 0, small.z, small.w));
-  }
 }
 // One picture made by a loop, by rays and by what earlier frames left.
 [numthreads(8, 8, 1)] void shade(uint3 id : SV_DispatchThreadID) {
@@ -49,7 +40,7 @@ float3 colour(uint n) { return frac(float3(.61, .37, .83) * (n + 1)) * .8 + .2; 
   // Row 4-6: view to world. The projection's scale: rows 28 and 29.
   float3 v = float3(ndc.x / scene[28].x, ndc.y / scene[29].y, -1);
   RayDesc ray;
-  ray.Origin = 0, ray.TMin = .01, ray.TMax = 1000;  // the objects lie around the eye
+  ray.Origin = own[30].y ? 0 : scene[57].xyz, ray.TMin = .01, ray.TMax = 1000;  // the objects are where they are in the world, or around the eye
   ray.Direction = normalize(float3(dot(scene[4].xyz, v), dot(scene[5].xyz, v), dot(scene[6].xyz, v)));
   RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
   q.TraceRayInline(world, 0, 0xff, ray);
@@ -164,6 +155,51 @@ Lit lit(uint v : SV_VertexID, uint n : SV_InstanceID) {
   return o;
 }
 float4 tinted(Lit i) : SV_Target { return float4(i.c, 1); }
+// EYES_LAMPS=2: what lights the places that rays meet, as with Resynced's ray tracing. Each light and its reach, relative to the camera, comes in a constant
+// block of 1024 rows, of which only the first few are in use. `cluster` notes for each square around the camera which lights reach it.
+cbuffer Lights : register(b0, space5) { float4 reaches[1024]; };
+static const float2 square = float2(.0625, .5);  // narrow, so that a light 0.1 m too far to the side misses some
+int2 square_of(float3 from_eye) { return int2(floor(from_eye.xy / square)) + int2(128, 64); }
+[numthreads(64, 1, 1)] void cluster(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID) {
+  float2 low = (float2(id.xy) - float2(128, 64)) * square;
+  uint found = 0;
+  for (uint n = 0; n < small.x; ++n)
+    if (length(max(max(low - reaches[n].xy, reaches[n].xy - low - square), 0)) < abs(reaches[n].w)) found |= 1u << n;
+  visible_out[id.y * 256 + id.x] = found;
+}
+// Four things in the world are asked from places in the world, so that every eye gets the same answer. The lights that `seen` names are at the places in
+// `history`, relative to the camera too.
+// What the rays meet, written by the card, at the places where the CPU puts it (2), or nothing, as far as anybody can tell from the outside (3).
+[numthreads(1, 1, 1)] void place_boxes() {
+  for (uint k = 0; k < 4 && small.x == 2; ++k) {
+    float3 at = objects[k + 8].at;
+    float s = objects[k + 8].size;
+    args_out.Store4(k * 64, asuint(float4(s, 0, 0, at.x)));
+    args_out.Store4(k * 64 + 16, asuint(float4(0, 1, 0, at.y)));
+    args_out.Store4(k * 64 + 32, asuint(float4(0, 0, s, at.z)));
+    args_out.Store4(k * 64 + 48, uint4(k | 0xff000000, 0, small.z, small.w));
+  }
+}
+[numthreads(8, 8, 1)] void hits(uint3 id : SV_DispatchThreadID) {
+  uint which = id.x / 16;
+  float3 at = objects[8 + which].at + float3((id.x % 16 + .5) / 16 - .5, .5, (id.y % 36 + .5) / 36 - .5);
+  RayDesc ray;
+  ray.Origin = at, ray.TMin = 0, ray.TMax = 1, ray.Direction = float3(0, -1, 0);
+  RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+  q.TraceRayInline(world, 0, 0xff, ray);
+  q.Proceed();
+  float3 c = .1;
+  if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    float3 from_eye = at + ray.Direction * q.CommittedRayT() - scene[57].xyz;
+    int2 s = square_of(from_eye);
+    c = .3;
+    for (uint left = all(s >= 0) && all(s < int2(256, 64)) ? seen[s.y * 256 + s.x] : 0; left; left &= left - 1) {
+      uint n = firstbitlow(left);
+      if (length(history[n * 6].xyz - from_eye) < .35) c += colour(n + 20) * .6;
+    }
+  }
+  image_out[id.xy] = float4(c, 1);
+}
 // The five targets of a G-buffer. The second holds motion in 12 bits for each direction: 0, but in one corner it hangs on where the eye stands.
 struct Targets { float4 a : SV_Target0, motion : SV_Target1, b : SV_Target2, c : SV_Target3, d : SV_Target4; };
 Targets gbuffer(F i) {

@@ -99,7 +99,7 @@ section = "Feature"
 key = "gi_mode"
 type = "enum"
 label = "Ray tracing at startup"
-help = "Ray Tracing in the game's menu (ACBlackFlag.ini gi_mode). 3D needs it off for now."
+help = "Ray Tracing in the game's menu (ACBlackFlag.ini gi_mode). 3D needs it off for now. In a test build that allows both, 3D turns itself off when the second eye would see wrong light. In one case it notices only once the camera has moved about 5 cm, twice in a row; until then the second eye can look wrong."
 values = [{ value = "0", label = "Off" }, { value = "1", label = "Standard" }, { value = "2", label = "Extended" }]
 apply = "restart"
 

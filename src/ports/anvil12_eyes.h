@@ -23,7 +23,7 @@ namespace anvil12::eyes {
 using Microsoft::WRL::ComPtr;
 
 // Copies that can be switched off one at a time, to prove that the test notices: [eyes] off=
-enum Copies : unsigned { reserved = 1, placed = 2, committed = 4, constants = 8, predication = 16, queries = 32, indirect = 64, structures = 128,
+enum Copies : unsigned { reserved = 1, placed = 2, committed = 4, constants = 8, predication = 16, queries = 32, indirect = 64,
                         contents = 256,  // what the left eye has when 3D is switched on
                         fed = 512 };     // buffers that aren't written by a shader, but filled from one that is
 struct Settings {
@@ -47,8 +47,9 @@ struct Settings {
   // rest: what the GPU is to copy of the constants stays as it was; nolist: its list can't be made, so the CPU has to copy; seldom: that in 16 frames of 32. old: lists
   // without a second one never end; rays: ray tracing that begins doesn't stop the right eye's lists.
   // still: what NVIDIA's held-off generator does with the finished picture isn't repeated for the right eye; once: until that was noticed.
+  // trusting: what rays are traced against isn't looked at (anvil12_eyes_boxes.cpp). bare: nor are there barriers of ours around what is built for rays.
   // quads: what the game draws after its HUD's pass isn't noticed. narrow: the room for what runs once has to grow within a list; full: and may not.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads, narrow, full } fault{};
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads, narrow, full, bare, trusting } fault{};
 };
 extern Settings g_set;
 
@@ -143,7 +144,6 @@ struct Res {
   std::atomic<char*> cpu_right{};
   // How it was made, for a copy that is made later.
   Copies kind{};
-  bool structure{};
   Memory* memory{};
   UINT64 at{};
   D3D12_HEAP_PROPERTIES properties{};
@@ -320,6 +320,35 @@ void submitted(const std::vector<Item>& items);
 void camera(const float* block, UINT count);
 void frame(UINT width, UINT height);
 }  // namespace interface_
+
+// Whether the right eye may trace against what was built for the left one, anvil12_eyes_boxes.cpp
+namespace boxes {
+enum Why { fine, after, around, unknown };  // a list builds after it has traced; the boxes move with the camera; the CPU didn't write them
+struct Items {                              // of a list
+  struct Copy {
+    ID3D12Resource* to;
+    UINT64 a;
+    Res* from;
+    UINT64 b, n;
+    UINT works;
+  };
+  struct Built {
+    UINT64 to;
+    Res* from;  // where the CPU writes the boxes; null: not known
+    UINT64 at;
+    UINT count;
+  };
+  std::vector<Copy> copies;  // the last ones; `from` only if the CPU writes there
+  std::vector<Built> built;
+  UINT works{};  // dispatches so far: each may write anything
+};
+void begin(Items& items);
+void copied(Items& items, ID3D12Resource* to, UINT64 a, ID3D12Resource* from, UINT64 b, UINT64 n);
+void built(Items& items, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC& d);
+Why check(const Items& items);  // when it is submitted
+void forget();
+}  // namespace boxes
+bool written_by_cpu(Res* r, UINT64 at, UINT64 n, void* to);  // reads that; false: it isn't such a buffer, or not all of it
 
 // What NVIDIA's library records on a list, and the objects it makes meanwhile, is its own: nothing of it is repeated or gets a copy.
 extern thread_local int t_alone;
@@ -541,6 +570,7 @@ void submitted(ID3D12CommandQueue* queue, UINT without_second);
 void motion_blurred();   // the game's motion blur is recorded, once a frame
 unsigned last_blurred();  // the frame; ~0u: never
 void rays_traced();      // the game builds what it traces rays against, or traces them
+void rays_unfit(boxes::Why why);  // the right eye would see something wrong: 3D goes off, from this submission on, and stays off
 bool rays_kept_out();    // it did lately, or its settings say that it will, and tracing=0
 void other_code_drew();  // DLSS on NVIDIA cards records past the list's own methods
 void forget_blocks();

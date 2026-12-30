@@ -344,3 +344,6 @@ void frame(UINT width, UINT height) {  // at a present: g_frame has just been co
   if (!--g_left) finish();
 }
 }  // namespace anvil12::eyes::interface_
+namespace anvil12::eyes {
+bool written_by_cpu(Res* r, UINT64 at, UINT64 n, void* to) { return interface_::read(r, at, n, to); }
+}  // namespace anvil12::eyes
