@@ -65,10 +65,9 @@ why = "The pictures are shifted right after DLSS, which keeps the HUD at the scr
 note = "Works while the game uses DLSS."
 
 [option."stereo.markers"]
-why = "Only the world map's icons so far, and not seen in the game yet, so off until chosen. Markers in the world still stand at the screen"
-help = "Puts the world map's icons on the land instead of at the screen. Markers in the world stay at the screen for now."
-note = "New. If you switch it on while the map is open, open the map again."
-shipped = "0"
+why = "Only the world map's icons so far. Markers in the world still stand at the screen"
+help = "Only covers the world map for now: its icons lie on the land. Icons in the world, such as those over people's heads, still stand at the screen."
+note = "If you switch it on while the map is open, open the map again."
 
 # ---------------------------------------------------------------- this game only
 

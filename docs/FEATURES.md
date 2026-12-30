@@ -917,7 +917,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | no |  |  |
 | Each eye drawn at the width the display shows | no |  |  |
 | 3D with FSR | no |  |  |
-| Markers and crosshair at their target's depth | built | The world map only: its icons, the ring and the box beside it lie on the land (stereo.markers, off by default). Tested with a stand-in on the software driver, and its rule on recordings of a map that stood still (r36); not seen in the game. Markers in the world and icons over people's heads still stand at the screen. | [STEREO_PLAN.md](STEREO_PLAN.md) "Design: the land's icons go through a moved viewport" |
+| Markers and crosshair at their target's depth | built | The world map only: its icons, the ring and the box beside it lie on the land (stereo.markers, on by default from the build after dev.14 on). Right in the game at rest and while the map moves (live, r43: icons, ring, names and land all 38 of 3840 pixels between the eyes); zooming not seen yet. Markers in the world and icons over people's heads still stand at the screen. | [STEREO_PLAN.md](STEREO_PLAN.md) "Design: the land's icons go through a moved viewport" |
 | Enemy labels stay together, and HUD text stays flat | no |  |  |
 | Mouse cursor at depth | no |  |  |
 | First-person bow aims with one eye | ? |  |  |
@@ -1028,7 +1028,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find out: HDR in a Quiver stream | Mirage | 3 | 1 | 5 | nobody |  |
 | Find out: Highlights, paper white and HUD brightness | Mirage | 3 | 1 | 5 | nobody |  |
 | Add: Longer draw distance | Shadows | 4 | 4 | 4 | nobody | a mod that loads in the game |
-| See the map's icons in the game: open, move, zoom, the ring on an icon, a spyglass; then markers in the world | Black Flag Resynced | 4 | 4 | 4 | nobody |  |
+| See the map zoom in the game; then markers in the world and icons over heads | Black Flag Resynced | 4 | 4 | 4 | nobody |  |
 | Add: Full or half width, and 3D streams | Black Flag Resynced | 3 | 2 | 4 | nobody |  |
 | Add: Steam Deck presets | Mirage | 3 | 2 | 4 | nobody |  |
 | Add: Steam Deck presets | Shadows, Black Flag Resynced | 3 | 2 | 4 | nobody | a mod that loads in the game |
