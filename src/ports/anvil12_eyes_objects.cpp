@@ -133,9 +133,9 @@ Res* add_resource(ID3D12Resource* left, const How& how, D3D12_RESOURCE_STATES st
   if (r->va) add_buffer(r);
   if (!g_resources.set(left, r)) EYES_NOTE("too many resources");
   watch(left, [](void* p) {
-    Gate gate;
     auto* gone = static_cast<Res*>(p);
-    gone->gone = true;
+    gone->gone = true;  // before the wait: while 3D is switched on, nothing may make a view of what no longer has an image
+    Gate gate;
     g_resources.drop(gone->left, gone);
     if (gone->memory) {
       std::lock_guard guard(g_buffers_lock);
