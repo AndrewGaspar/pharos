@@ -7,7 +7,10 @@
 set -euo pipefail
 wine=$1 prefix=$2 tool=$3 dll=$4 out=$5
 export WINEPREFIX=$prefix WINEDEBUG=-all
-export WINEDLLOVERRIDES="d3dcompiler_47=n;winemenubuilder.exe=d;mscoree=d;mshtml=d"
+# No window system and no graphics driver either: when it starts, Wine's desktop looks at every card in the
+# machine, also at one that somebody plays or measures on.
+export WINEDLLOVERRIDES="d3dcompiler_47=n;winemenubuilder.exe,mscoree,mshtml,winex11.drv,winewayland.drv=d"
+export __EGL_VENDOR_LIBRARY_FILENAMES=/dev/null VK_DRIVER_FILES=/dev/null VK_ICD_FILENAMES=/dev/null LIBGL_ALWAYS_SOFTWARE=1
 unset DISPLAY WAYLAND_DISPLAY
 wineserver=$(dirname "$(command -v "$wine")")/wineserver
 [[ -x $wineserver ]] || wineserver=wineserver
