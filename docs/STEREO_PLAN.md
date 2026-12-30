@@ -1331,72 +1331,75 @@ Mirage is not part of this plan. It is close to Valhalla, so Bifrost's existing 
 
 ## Close-ups and long lenses: less 3D, by itself (Resynced, plan)
 
-*Not built.* In cutscenes the lens is up to three times longer than in play, and the distance between the eyes and the screen's distance stay as they are. *Measured,* dev.8, pixels of 1920 per eye:
+*Not built.* In cutscenes the lens is up to four times longer than in play, and the distance between the eyes and the screen's distance stay as they are. *Measured,* dev.8, pixels of 1920 per eye:
 
 | | Lens (width of view) | Infinity | Subject |
 |---|---|---|---|
-| Play | 62 to 73 degrees | 21 to 26 | not measured here |
+| Play, on foot | 62 to 73 degrees | 21 to 26 (log) | |
+| Play, on the ship | up to 96 | 14 to 24 (log) | a stern lantern 9 m away: 11.5 |
+| Spyglass (camera 23 to 27 m up) | 66 | 24 (log) | |
 | Ship shot | 32 | 54.6 | lanterns 48.8, 38 m away; the rail in front -13.8, 3.2 m |
-| Close-up of a face | 23 | 77 (the log) | eyes and nose **-208, 10.8 % of the width**, 1.1 m |
+| Close-up of a face | 23 | 77 (log) | eyes and nose **-208, 10.8 % of the width**, 1.1 m |
+| Longest lens of that evening | 19 | 94 (log) | |
 
 It is plain geometry, not a drawing fault. With `P` the projection's first number, `b` the distance between the eyes, `C` the screen's distance and `Z` a thing's: shift = `P b / 2 * (1/C - 1/Z)`, as a part of the width. The lens widths and distances are calculated from it.
 
-### The rule
+### The rule: only `b` changes, and only at a cut
 
-Two limits, and the eyes move as little as they allow:
+Option `stereo.max_crossed`, percent of the picture's width, 0 = off (then nothing below acts), default 3, live; the same name and meaning as in CONTROL (threshold, `src/features/stereo/comfort.h`).
 
-1. **Lens.** `b` is at most `b_set * 1.667 / P`. In play (P from 1.35 to 1.67) nothing changes. On other shapes of screen the vertical number counts instead (2.96), or 32:9 would count as a short lens.
-2. **Near and far.** The nearest large thing at most 2 % of the width in front of the screen, the far distance at most 2 % behind it: 38 pixels, about 1 degree on a 27 inch monitor from 70 cm (calculated). First the screen comes nearer, because that costs no depth, until the far limit; only then `b` shrinks.
+1. **Lens:** `b = b_set * min(1, 1.667 / P)`. In play nothing changes, and with it infinity never lies farther behind the screen than 26 pixels. On other shapes of screen the vertical number counts instead (2.96), or 32:9 would count as a short lens.
+2. **Near:** if the lens is longer than in play (`P` above 1.75), also `b <= 2 * limit / (P * (1/Zn - 1/C))`, with `Zn` the nearest large thing, if it is nearer than `C`.
 
-As arithmetic, with `L` = 0.02, `Zn` = the nearest large thing: `k = min(P b_set / 2, 1.667 b_set / 2, 2 L Zn)`; `1/C = min(max(1/C_set, 1/Zn - L/k), L/k)`; `b = 2 k / P`.
+| Calculated, at 3 % | b | Infinity | Near |
+|---|---|---|---|
+| Close-up today | 65 mm | 77 | -208 |
+| only rule 1 | 22 mm | 26 | -70 |
+| **both rules** | 18 mm | 21 | **-58** |
+| Ship shot today | 65 mm | 55 | -14 |
+| **both rules** | 31 mm | 26 | rail -7 |
 
-| Calculated | b | C | Infinity | Near |
-|---|---|---|---|---|
-| Close-up today | 65 mm | 4 m | 77 | -208 |
-| only rule 1 | 22 mm | 4 m | 26 | -70 |
-| only the screen moved, `b` as set | 65 mm | 8.0 m or 1.1 m | 38 or 285 | -246 or 0: **not enough alone** |
-| **both rules** | 17.5 mm | 2.2 m | 38 | **-38** |
-| Ship shot, both | 31 mm | 4 m | 26 | rail -7, lanterns 23 |
+- **`Zn`** as in CONTROL: 18 rows of 60 depths of the left eye, the value that 5 % of them are nearer than.
+- **A cut:** the game's own DLSS reset, or a lens that is 1.25 times longer or shorter than in the frame before. The camera's place alone isn't one: a slow frame looks the same.
+- **At a cut `follow()` does what it does today** for a changed distance: wait for the card, change `b`, begin the histories once. The game's reset has begun them already. After the wait the depth of the new shot's first frame is there, so `Zn` is known: **no guess and no memory of earlier shots is needed**, which CONTROL has because its depth comes two frames late.
+  If the card isn't idle in time, try again in the next two frames, then leave it until the next cut. If `b` differs by less than 5 %, do nothing.
+- **Within a shot `b` stays.** Each change costs that wait, because blocks are rewritten where they lie. So somebody who walks up to the camera can exceed the limit until the next cut.
+- **Play:** rule 2 doesn't act there. CONTROL allows 7.5 % in play; here that would need something nearer than about 0.6 m.
+- **Spyglass and aiming:** the spyglass has the lens of play (log and recording, nine uses; whether any of them was zoomed in isn't known), so it needs nothing of its own. A jump of the lens counts as a cut.
 
-In play the second rule acts only on things nearer than about 1.6 m (at 1 m: -38 instead of -63 to -78).
+**Left out, on purpose:** moving the screen toward the subject. With 2 % both ways it would have put the close-up at -38 and 38 instead of -58 and 21, the same depth in all, and it changes the shift, which restarts the generator. Left out as well: easing, and the eight remembered shots. If the person finds the limit too weak or notices steps, easing is the next thing, and it needs a `b` that can change without the wait.
 
-- **Nearest large thing:** from DLSS's depth picture of the left eye: 32 x 18 fields, of each the middle value of 16 samples, so ropes don't count; then the distance that 4 % of the fields are nearer than. The 4 % is a guess, to be tried on recordings.
-- **The game's depth of field** would name the subject, but its distance to focus wasn't found in the shaders looked at (`RoundDofParams`), and not every shot has it.
+### The frame at the cut
 
-### When it changes
+*Live,* the person's evening with dev.8: 56 times the history began with the old shift, and began again one or two frames later with the new one, at the same place. So **the first one or two pictures of each shot have the shift of the shot before**: 37 pixels instead of 94 in the worst case. `screen_shift()` uses the lens of the last submission when the list is recorded.
+With the rule most shots have 21 to 26 pixels, so this shrinks by itself. Showing the left eye's picture in both halves for these frames would hide the rest; that is a second step, if anybody sees it.
 
-- **What a change costs today** (*static*): a new `b` waits until the card is idle, because blocks are rewritten where they lie, and the right eye's DLSS and the generator begin anew. A new `C` moves only the finished picture, **but the generator begins anew then too, at each pixel**, and that frame has no generated pictures.
-  **In dev.8 a slow zoom of the lens does the same** (*static*; r27's log shows the shift going from 25 to 26 pixels within a second).
-- **At a cut** (the game's own DLSS reset, or a jump of the lens, place or direction) both change at once, if the new values differ by more than 5 %. The histories end there anyway. The first frame of the new shot has the old `b`, since the lens is known only when its lists are submitted: **that one frame shows the left eye's picture in both halves, unshifted.**
-  The wait for the card then also brings the depth of this frame, so the second one is right. Whether the game resets DLSS at every cut isn't known.
-- **Within a shot `b` stays.** Only `C` glides, at most 20 pixels a second, and only when the limit is broken by a quarter; the far limit may then go to 3 %. For that the generator must learn a moved picture instead of beginning anew: add the step to the motion, and give `tell()` the shift of the frame before.
-- **Spyglass and aiming** change the lens without a cut. There `C` alone holds the far limit in the same frame: with a lens four times as long as in play `C` becomes about 11 m, and what is worth looking at is farther than that. A jump of the lens counts as a cut. How the game does it isn't recorded.
-- Later, if needed: a gliding `b`. The rows for the previous camera would then have to move by the previous `b`, for true motion.
+### The generator begins anew too often
 
-`screen_shift()` uses the lens of the last submission when the list is recorded, so it can be one frame late. The new values have to be fixed for a frame in one place, for the picture, the generator and the markers.
+`t.by != shift` in `anvil12_eyes_generate.cpp` starts the history again at every change of the shift, and that frame has no generated pictures (*static*). *Live,* same evening: 249 beginnings, about 11 a minute over 22 minutes; 95 of them had a new shift, came without another one just before, and so were probably caused by the shift alone, mostly on the ship. The changes there are steps of up to 15 pixels, not one pixel at a time. Whether the lens really jumps so, or `across`
+is sometimes read from another view, is to be checked. The cure covers both: add the change of the shift to the motion copies, each eye with its sign, and give `tell()` the shift of the frame before for `lens_before`.
+The log should say which of the six reasons began it.
 
-### One option for all games
+### Other games
 
-*Static:* Origins, Odyssey, Valhalla, Syndicate, Unity and Mirage use the set distances always; none looks at the lens or at what is near. Only the bow's sight moves the eyes. So they probably have the same fault in their cutscenes; that is unmeasured.
-Shared option `stereo.limit`: "Depth limit", percent of the picture's width, 0 = off, live, 2 as the proposal; both rules hang on it. It limits what `separation` and `convergence` give and never sets the eyes farther apart than they say. Resynced first; the others when somebody has seen it.
+*Static:* Origins, Odyssey, Valhalla, Syndicate, Unity and Mirage use the set distances always; none looks at the lens or at what is near. Only the bow's sight moves the eyes. So they probably have the same fault in their cutscenes; that is unmeasured. Resynced first. Where `b` can change in every frame, `comfort.h` fits as it is.
 
-**With dev.8's DLL** nothing of this works by itself. By hand, live: `separation` 16 instead of 32.5 halves everything (calculated: face -102, ship 27, play 12), so it also flattens play. The rules, the cut and the generator's cure need a new DLL.
+**With dev.8's DLL** nothing of this works by itself. By hand, live: `separation` 16 instead of 32.5 halves everything (calculated: face -102, ship 27, play 12), so it also flattens play.
 
 ### Test
 
-Test program: a camera with a jump of the lens from 1.6 to 4.9 and a thing at 1.1 m: one flat frame, then at most 38 pixels both ways; a slow zoom with generated pictures and no new beginning; a rope across the picture changes nothing. In the game: a cutscene with cuts, the spyglass, aiming, standing against a wall.
+Test program: a cut from lens 1.6 to 4.9 with a thing at 1.1 m: from the second frame on -58 and 21 pixels; the same cut to the ship's lens with nothing near: 26; a rope across the picture changes nothing; the card kept busy: no change later within the shot; option 0: the old picture to the bit. In the game: a cutscene with cuts, both of the person's shots if a save has them.
 
 ## Lanterns "with light at the wrong depth" (Resynced): open
 
-The person says so of a ship's stern lanterns in a cutscene (dev.8, 4x). **No picture shows it yet.**
+The person says so of a ship's stern lanterns (dev.8, 4x). The recording has two such scenes: the own ship's lanterns from the camera behind, in rain and mist, and the other ship's in the cutscene. **No fault is measured in either.** The recording holds the monitor's woven picture; both eyes were taken apart from it (single pictures).
 
-- *Measured* in the still (infinity 54.6): cap, glass and foot 48.8, the lit wood below 48.5, a man lit by it 48.7, **the halo over the sea 48.6** (an earlier 50.5 had waves in it). So bloom and the lamp's light on things are right there.
-- *Measured* in r27, four window pictures at settings 3 and 4: glass and cap agree within 0.5 pixels, and most halos within 0.8. Three halo readings are 1.6 to 2.3 off; they have masts or ropes in them and settle nothing. Nothing says which pictures were generated. A fault in every generated picture is unlikely; one now and then isn't ruled out.
-- **A certain gap, effect not seen:** the light of lamps in **fog**. `VolumetricFog_*` runs every frame (captured) and places its cells with the camera in rows 5 and 6 to 8 of its own block, `VolumetricFog_LightCullmask*` with row 1 (static). Their rules exist in the group `light`, **which isn't shipped and has never run in the second-eye
-  build**. So the right eye's fog is the left eye's, and a glow in mist lies at infinity: in that shot 5.8 pixels behind its lantern (calculated).
-- **To do:** a group `fog` of its own with these two lines (`light` also has the skylight and the clouds), rows file only, no new DLL. In the lab at a lantern in mist or rain at night: off, on, off. It passes if the glow moves to the lantern and the rest stays. The fog keeps a history, so wait a second after each switch.
-- **From the recording:** ten pictures in a row at each lantern shot; the shift of glass, cap and halo in each. If it jumps in a rhythm of four, it is the generator.
-- The long lens doubled all shifts in that shot. "Close-ups and long lenses" halves them, and with them any such fault.
+- *Cutscene, still* (infinity 54.6): cap, glass and foot 48.8, the lit wood below 48.5, a man lit by it 48.7, the halo over the sea 48.6.
+- *Own ship, 14 pictures half a second apart* (infinity 21): glass 11.7 to 11.9 at the left lantern and 11.1 to 11.3 at the right one, caps within 0.4 of that. At 4x three of four pictures are generated, so generated ones are among these: **the generator doesn't make lanterns jump** there.
+- *The halo there* is centred on its lantern, seen as the mean of both eyes: 0.6 pixels off (median of four readings, which lie between -1.8 and 1.8). If the right eye's halo had the left eye's place in the fog, it would be 4.8 off. So **fog isn't the cause of the halo one sees**. Not excluded: a faint wide glow, or a fault that is equal and opposite in both eyes; the video keeps too little of soft dim things to compare the eyes there.
+- **The gap in the fog stays** (static and captured): `VolumetricFog_*` places its cells with the left eye's camera for both eyes. The rules are in the group `light`, which isn't shipped and has never run in the second-eye build. A group `fog` with only these two lines gets a start of its own, last in line, after the test program in software and on an AMD card.
+- **Likeliest now (inference):** in the cutscene the lanterns are bright, on a dark sea, and stand 49 pixels apart for the two eyes, twice what play ever has. A monitor without glasses lets a little of the other eye's picture through, and then a second, fainter lantern stands beside each one. "Close-ups and long lenses" brings the 49 down to 23.
+- **To do:** let the person look at a lantern again when the limit is there, and say which one it is: glass, glow, or light on wood and water.
 
 ## Markers at their target's depth (Resynced): what draws them, and the plan
 
@@ -1497,8 +1500,8 @@ Whether the right eye's camera really stands beside the left one there can't be 
 - **Telling land from menu:** panning and zooming move the first kind, all in the same way, and not the second. The ring is the exception if it stays at the centre while the land moves; it and its box are then named by their elements. **At opening** nothing has moved yet, so the default is the other way round than in the world: *an element belongs to the
   land unless it is known to stay*. The menu's elements should stand at the same places each time the map opens; they are learned once and remembered between runs, and a list for a first start can come with the mod. If the recording shows the two kinds in different calls or apart in the element list, that replaces the list.
 - **How the mod knows that the map is open** is open too: the camera's height, or the first call's elements.
-- **Relief, for the person to judge, off at first.** Origins and Odyssey have none added either: their maps use the same eye distance as the world, and everything on Odyssey's has one shift (docs/STEREO.md; the land was 833 m away in one Origins look). *Calculated* for such a height: 65 mm gives a 100 m mountain 0.02 pixels, 24 m about 6. So the eyes would have to
-  stand about 1/35 of the height apart, with the screen's distance a little less than the height, so that the land lies just behind the menu. Then each icon does need the land's depth under itself. That is one change at opening and one at closing. To check first: whether our test for plausible rows allows such a step, and whether anything is missing at the edges.
+- **Relief: left out.** *Live* (log): the map's camera stands 5,800 to 10,200 m up. *Calculated* for 5,800 m: 65 mm gives a 100 m mountain far less than a thousandth of a pixel, and 5 pixels would need eyes 1.4 km apart: a toy landscape. A possible extra later. Origins and Odyssey have none added either: their maps use the same eye distance as the world (docs/STEREO.md).
+  One thing to clear up in the recording: the map's camera has a lens for 19 pixels, and the picture showed 24.
 
 ### What is missing
 
