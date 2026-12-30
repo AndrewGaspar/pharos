@@ -7,7 +7,7 @@ Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development
 Sternlight 0.1.0-dev.15 (40e70ba2456f; its log still says dev.13), **made on 2026-12-30, not shipped yet.** New since dev.14:
 
 - **Near things in the right eye** are no longer smeared by the game's motion blur (group `blur`, on). *Live, r37* (RTX 5090): 19 of 76 near places were softer in the right eye without it, 0 of 129 with it.
-- **The world map's icons,** its ring and the box beside it lie on the land instead of at the screen (`markers=1`, on). *Live, r43:* icons, ring, names and land have the same 38 of 3840 pixels between the eyes, standing, moving and in the pictures taken while it zooms. *Open:* by the code the icons jump to the screen for up to three frames as a zoom begins.
+- **The world map's icons,** its ring and the box beside it lie on the land instead of at the screen (`markers=1`, on). *Live, r43:* icons, ring, names and land have the same 38 of 3840 pixels between the eyes, standing and moving. The zoom hasn't been seen. *Open:* by the code the icons jump to the screen for up to three frames as a zoom begins.
 - **Ray tracing in 3D** is built in and switched off (`[eyes] tracing` isn't set): with the game's ray tracing on, 3D stays off and says so, as before.
 - Torn objects and plants (`share=streaming,plants`) and the limit for close-ups (`max_crossed=3`) as in dev.14. The limit has now been seen at work: in the first cutscene two shots got 25 and 20 mm between the eyes instead of 65 (*live, r37*).
 

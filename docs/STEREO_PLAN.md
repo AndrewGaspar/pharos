@@ -1176,7 +1176,7 @@ at most 8, by 1 of 255 (software driver, 30 December).
 - *Limits:* the places overlap by half, so there are about a quarter as many independent ones. They come from few scenes: beyond 62 pixels one thing with the group and three without. The people differ between the flights, and the panel
   covers the side where near things pass. A second look belongs to the next flight or walk with near things.
 
-**On by default from the next build on** (`groups=` in `dist/sternlight.ini`, 30 December 2026; the packages up to dev.14 and the lab build `40e70ba2` don't have it). With those the game's motion blur can be switched off. Shadows' shader of that name declares and reads the same rows of this block (static).
+**On by default since dev.15** (`groups=` in `dist/sternlight.ini`, 30 December 2026; the packages up to dev.14 and the lab folder of `40e70ba2` have it off). With those the game's motion blur can be switched off. Shadows' shader of that name declares and reads the same rows of this block (static).
 
 ### The interface, written down for some frames (30 December 2026)
 
