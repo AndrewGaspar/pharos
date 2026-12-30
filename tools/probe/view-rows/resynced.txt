@@ -25,8 +25,8 @@ debris     4  512    c9,c13                                               b565e3
 solids     4  512    c9,c13                                               unnamed@28,28,29,28,26
 # The motion blur's strength. The pass takes a place from the depth with rows 83-86 of the main block, which move, asks a view-projection of its own where that
 # was, and compares the result with the motion texture. Unmoved it is wrong for the right eye by the whole offset, so very near things get another strength
-# there: they are smeared (r29, r25). Which frame's camera it is nobody has seen; the search by value finds out, and leaves the block alone if it is
-# neither's. Static, from the shaders; not run in the game yet, and not among the groups that are shipped. Second-eye build only.
+# there: they are smeared (r29, r25). It is the last frame's camera: the search by value found it in 168 of 168 blocks (live, r37), and leaves a block alone that has
+# neither frame's. In the game the group cures the smear as far as r37's pairs reach (docs/STEREO_PLAN.md); shipped on since 30 December 2026. Second-eye build only.
 blur       5  92     0                                                    CalculateBlurParams*
 # Hair in the second eye. Its shaders take a place relative to the camera, from row 0 of the main block, which moves, and ask the hair's own
 # shadow maps with matrices made for the unmoved one: r22-85 is 16 matrices of four rows, and each row's w gets (x, y, z) . right * distance.
