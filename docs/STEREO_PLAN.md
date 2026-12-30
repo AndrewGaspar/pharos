@@ -1411,6 +1411,24 @@ The log should say which of the six reasons began it.
 
 Test program: a cut from lens 1.6 to 4.9 with a thing at 1.1 m: from the second frame on -58 and 21 pixels; the same cut to the ship's lens with nothing near: 26; a rope across the picture changes nothing; the card kept busy: no change later within the shot; option 0: the old picture to the bit. In the game: a cutscene with cuts, both of the person's shots if a save has them.
 
+## Torn geometry in the right eye only (Resynced, r29): probable cause and cure
+
+*Seen (live, r29, 30 December):* in the second flight a crate and two rope nets were coarse, torn pieces in the right eye, at the right place, for seconds,
+with `solids` on and off. In the first flight they were whole.
+
+*How the game streams geometry in clusters (static, from the shaders; the copy captured in r11):* a table on the card has 20 bytes for each partition: its
+state in bits 29 to 31 of the first number, its priority at byte 8. `MPHStreamBuildLoadRequests` turns 2 into 3 (load requested) and 5 into 6 (unload
+requested), as long as there is room in a list, in the order in which the threads come. The CPU reads the list and corrects single records later
+(`Database_TableFlush`). `MPHCullClusters` takes a partition as present in the states 1 and 5 only.
+
+*Probable cause (concluded, not seen in the game):* the table has a copy for the right eye, with priorities of its own, but the CPU only gets the left eye's
+list. If only the right eye asks for an unload, the CPU keeps the data and corrects nothing, and the right eye lacks that partition until the left one's state
+changes too or 3D starts anew. The plants had a fault of the same kind.
+
+*Cure (plan):* that pass runs once for both eyes, and the right eye gets the table and the list from the left one, about 4.1 MB a frame. What only the right
+eye sees at its edge then has the left eye's priority. *Test:* count the records whose states differ between the eyes: above 0 in a flight without the cure,
+0 right after the copy with it. If it is 0 while something is torn, the explanation is wrong. Shadows has passes of the same names (static).
+
 ## Lanterns "with light at the wrong depth" (Resynced): open
 
 The person says so of a ship's stern lanterns (dev.8, 4x). The recording has two such scenes: the own ship's lanterns from the camera behind, in rain and mist, and the other ship's in the cutscene. **No fault is measured in either.** The recording holds the monitor's woven picture; both eyes were taken apart from it (single pictures).
