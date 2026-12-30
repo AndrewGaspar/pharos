@@ -964,6 +964,19 @@ Tests: `eyes-test`, the cases `plants-*`, where the eye's place decides the orde
 | Rain | `SimulateRainDrops`, `SpawnRainSplashes`, `InitializeRainDrops`: new drops take random numbers from a counter on the card, so the order of the threads decides which drop gets which. The drops' pass runs in nearly every captured frame. In r19 near streaks were shifted as they should be, so they agree at least for a while | after some minutes of rain: single near streaks, or splashes on the deck, that one eye has and the other doesn't. Good: the same ones in both, near ones further apart |
 | Foam on water | `WaterVolumetricFoam_Generate`, `…_Simulate`: particles that live on, with places taken by a counter | clumps of foam or spray at the bow and at breaking waves that only one eye has, or of another shape |
 
+### Three more cures in the same build (30 December 2026)
+
+*Built, not run in the game.* What the software runs have shown is said at each.
+
+- **Finished figures in new buffers no longer make the right eye start again** (rule `watch same`, the skinning's shaders). *Live,* the person's evening with dev.8: the right eye started again 15 times in 39 minutes, each time
+  about 0.3 s flat; 12 times because the finished skinning of a figure was copied into a buffer made for it. *Static:* in all captures only the skinning writes the buffer that it comes from, and it reads no camera, so both eyes'
+  figures are the same. Such a buffer now stays shared, as long as it is filled in one frame only. Filled again in a later frame it gets its copy as before, and the right eye starts again once.
+- **Another shift of the pictures alone no longer begins the generators' history anew.** The shift is the screen's distance in pixels, and it follows the lens. Motion now has the change added, for each eye with its sign, and the
+  matrix to the frame before knows that frame's shift. The history still begins anew if a frame was left out, if DLSS begins anew, if the distance or the groups change, if the eyes change sides, and with the HUD's way.
+  The log says which: `the history begins (...)`.
+- **`[stereo] max_crossed`**, percent of the picture's width, 0 = off: the rule of "Close-ups and long lenses". The depth is looked at in every frame, 18 rows of 60 places of the left eye's; it is used only at a cut, after the card
+  is idle. *Not tested:* a card that isn't idle in time. *Known limit:* a zoom without a cut, slower than 1.25 times a frame, changes nothing until the next cut.
+
 ### Steps to get there
 
 | | What | Known | Needs a run or capture | Passes if | Risk |
