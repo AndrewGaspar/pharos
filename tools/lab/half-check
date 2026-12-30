@@ -11,6 +11,7 @@ side, VSync and caps off, at one spot in Discovery Tour. A LAUNCH is one start o
           half, auto, 3D off and on while it runs, without Frame Generation. Compared with window Quality            about 9
   widthfg   a start in 3D with eye_size=width: Frame Generation's library is loaded, 3D off and on without a pause, then its own pictures  about 5
   widthfsr  a start with FSR, window Quality and width Quality                                                       about 4
+  package   a finished release package with the settings it ships, only 3D on and Quality set: does eye_size=auto take half the width, 3D off and on  about 3
 Several go one after the other; the first that doesn't end well is the last. GPU time = the GPU's use x the frame time.
 It starts only what tools/lab/hang_record.py lets through (see tools/lab/marker-look), with the settings of the profile the hang was
 found with. A new NVIDIA Xid, no picture for 3 s (10 s while NVIDIA's library for Frame Generation loads) or no frame rate in the
@@ -34,7 +35,7 @@ W, H = 3840, 2160
 base = hang_record.person | {"stereo.eye_size": "window", "reflex.fps_limit": "0"}
 starts = {"sizes": {}, "switch": {"stereo.eye_size": "half"}, "fg": {"fg.mode": "d3d12", "fg.enabled": "1"},
           "fsr": {"upscaler.backend": "fsr", "stereo.eye_size": "half", "upscaler.quality": "native"},
-          "width": {"fg.mode": "off"}, "widthfg": {"stereo.eye_size": "width", "fg.mode": "d3d12", "fg.enabled": "0"}, "widthfsr": {"upscaler.backend": "fsr"}}
+          "width": {"fg.mode": "off"}, "widthfg": {"stereo.eye_size": "width", "fg.mode": "d3d12", "fg.enabled": "0"}, "widthfsr": {"upscaler.backend": "fsr"}, "package": {}}
 scale = {"native": 1, "quality": .667, "balanced": .58, "performance": .5}
 p = argparse.ArgumentParser(add_help=False)
 for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), ("out", here / "build/half-check"), ("gate", "~/.cache/pharos-hang/out"),
@@ -205,6 +206,9 @@ def stalled(text, waited):  # what the log says since the world came: None, "wai
 class Launch:
     def __init__(self, name):
         self.name, self.dir, self.set, self.steps = name, out / name, base | starts[name], []
+        self.passed = self.set
+        if name == "package":  # the rest is the package's own; auto and nothing else is what this looks for
+            self.passed = {"stereo.mode": "sbs", "upscaler.quality": "quality"}; self.set = self.passed | {"stereo.eye_size": "auto"}
         if self.dir.exists(): shutil.rmtree(self.dir)  # only the last try of a launch is kept
         self.dir.mkdir(parents=True)
         self.began, self.folder, self.over, self.ended, self.world = time.time(), None, None, threading.Event(), False
@@ -249,7 +253,7 @@ class Launch:
             time.sleep(.5)
 
     def begin(self):
-        say(f"launch {self.name}: " + " ".join(f"{k}={v}" for k, v in self.set.items()))
+        say(f"launch {self.name}: " + " ".join(f"{k}={v}" for k, v in self.passed.items()))
         if why := free(): raise Stop(3, "not free: " + why)
         if why := short(): raise Stop(1, why)
         threading.Thread(target=self.guard, daemon=True).start()
@@ -257,7 +261,7 @@ class Launch:
         self.do("set", I, *(f"aco:[Graphics]{v}" for v in ("VSyncMode=0", "RefreshRate=165", "WindowMode=3", f"FullscreenWidth={W}", f"FullscreenHeight={H}", "MaxFPS=0")))
         runs = lambda: {d.name for d in (root / "runs").glob("r*")}
         before = runs()
-        code, text = sh(here / "tools/lab/launch", "--instance", I, "--mod", mod, "--clock", "real", *(f"{k}={v}" for k, v in self.set.items()), timeout=420)
+        code, text = sh(here / "tools/lab/launch", "--instance", I, "--mod", mod, "--clock", "real", *(f"{k}={v}" for k, v in self.passed.items()), timeout=420)
         new = runs() - before
         self.folder = root / "runs" / max(new, key=lambda n: int(n[1:])) if new else None
         self.check()
@@ -373,7 +377,7 @@ class Launch:
         for s in self.steps:
             if "fsr" not in (s.get("still") or {}).get("upscale", ""): s["wrong"].append("the upscaler isn't FSR")
     def width_(self):
-        if not self.eyewidth()["ready"]: self.steps.append({"name": "start", "set": dict(self.set), "wrong": ["eye_size=width isn't there: " + self.eyewidth()["why"]], "notes": []}); return
+        if not self.eyewidth()["ready"]: self.steps.append({"name": "start", "set": dict(self.set), "wrong": ["eye_size=width isn't there: " + self.eyewidth()["why"]], "notes": [], "from": 0}); return
         # The camera is put back before each look: it turned on its own meanwhile (r35).
         self.step("window quality"); self.there(); self.jitter(); self.stand(2, 10); self.screen("map", "m"); self.screen("menu", "Escape")
         self.step("width quality", stereo_eye_size="width"); self.there(); self.jitter(); self.stand(2, 10); self.screen("map", "m"); self.screen("menu", "Escape"); self.walk()
@@ -394,6 +398,13 @@ class Launch:
         self.stand(1, 8); self.rates(s, since)
         if not re.search(r"stereo: Frame Generation in 3D: on\b", self.log()): self.wrong("the log doesn't say Frame Generation runs in 3D")
         self.generated()
+    def package_(self):
+        if "\neye_size=auto\n" not in (mod / "pharos.ini").read_text(): self.steps.append({"name": "start", "set": dict(self.set), "wrong": ["the package doesn't ship eye_size=auto"], "notes": [], "from": 0}); return
+        self.step("as shipped"); self.stand(1, 8); self.walk()
+        for name, mode in (("3D off", "off"), ("3D on", "sbs")): self.step(name, stereo_mode=mode); self.pause(3); self.shot("still")
+        self.stand(1, 8)
+        for x in self.steps:
+            if any("stood still" in n for n in x["notes"]): x["wrong"].append("a pause of more than 3 s")
     def widthfsr_(self):
         self.step("window quality"); self.stand(1, 8)
         self.step("width quality", stereo_eye_size="width"); self.stand(1, 8)
@@ -442,7 +453,7 @@ class Launch:
         if self.steps:
             loads = re.findall(r"(?m)^([\d:.]+) .*NVSDK_NGX_D3D12_Init -> (\w+ \([\d.]+ s\))", text); mode = self.set.get("fg.mode")
             self.steps[-1]["notes"].append(f"Frame Generation's library was loaded {len(loads)} times" + "".join(f"; {t} {how}" for t, how in loads))
-            if self.name == "widthfg" and len(loads) != 1 or mode == "off" and loads: self.steps[-1]["wrong"].append(f"Frame Generation's library was loaded {len(loads)} times")
+            if self.name in ("widthfg", "package") and len(loads) != 1 or mode == "off" and loads: self.steps[-1]["wrong"].append(f"Frame Generation's library was loaded {len(loads)} times")
         if self.steps: self.steps[-1]["notes"] += [f"log, {n} times: {l[-220:]}" for n, l in list(bad.values())[:15]]
         kernel = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(self.began)}")[1]
         (self.dir / "kernel.log").write_text("\n".join(l for l in kernel.splitlines() if re.search("NVRM|nvidia|Xid", l)) + "\n")
