@@ -825,7 +825,7 @@ So the gulls get the shift for the screen's distance and nothing of the eye's ow
 
 ### White splashes in the right eye
 
-**Very probable cause: the pass that makes new particles works out their places with the left eye's camera from the right eye's depth.** It is `SplashGPUSpawnBirth`; `SplashGPUUpdate` has the same fault for collisions. That fault is certain (static, captured). That it makes these splashes is inferred, and the saved pictures support it (measured, below). No run has tried a cure. The draws are right. Seen on Edward's vest and gun, in the right eye only, in the running game (r20; r21 with all nine groups again). From saved pairs, looked at on 29 December 2026.
+**Very probable cause: the pass that makes new particles works out their places with the left eye's camera from the right eye's depth.** It is `SplashGPUSpawnBirth`; `SplashGPUUpdate` has the same fault for collisions. That fault is certain (static, captured). That it makes these splashes is inferred, and the saved pictures support it (measured, below). r26 tried the cure below, and with it the surplus went away. The draws are right. Seen on Edward's vest and gun, in the right eye only, in the running game (r20; r21 with all nine groups again). From saved pairs, looked at on 29 December 2026.
 
 | Splashes that only one eye has, 0.065 m | right only | left only |
 |---|---|---|
@@ -859,7 +859,7 @@ So the gulls get the shift for the screen's distance and nothing of the eye's ow
 
 **Moving rows 6 and 7 is not the cure.** Each eye would then have its splashes on the right surface, but at the same place *in the picture*, so on different spots of the surface. They would seem to float at the screen's depth.
 
-**Cure, built on 29 December 2026, not run in the game: one simulation for both eyes** (`[eyes] share=splashes`, live, off by default; `src/ports/anvil12_eyes_particles.cpp`).
+**Cure, built on 29 December 2026: one simulation for both eyes** (`[eyes] share=splashes`, live, off by default; `src/ports/anvil12_eyes_particles.cpp`).
 
 1. The right list leaves the four passes out. Everything else in it stays, also the clear of the counters before them.
 2. Right after the last pass the left list copies what the passes wrote into a buffer of ours, and the right list, which the card runs next, takes it from there into the right eye's own buffers. Four buffers: particles (128 MB), counters (320 KB), events (128 KB) and a fourth that only `SplashGPUUpdate` writes (`u4/space1`; found when building, static).
@@ -878,6 +878,18 @@ So the gulls get the shift for the screen's distance and nothing of the eye's ow
   - Once on the laptop's AMD card too (29 December 2026, all of `eyes-test picture`, no fault in the kernel's log); of the splash cases only the plain ones run there. Without the switch up to 49,085 pixels differ, with it none; at distance 0 both eyes are equal in 194 of 194 frames.
   - Not measured: what the added checks in the recording calls cost the game's threads.
 - The rain simulation takes new drops from a table through one shared counter, so the order of the GPU's threads decides, and the two eyes' drops can drift apart (static). Not seen so far. The same cure would fit.
+
+**It worked in r26** (*live and measured,* 29 December 2026, RTX 5090, the ship in the storm, 3840x2160 for each eye, 0.065 m, two pairs each). Seven passes ran once a frame, with 1 copy of 128.5 MB. Splashes that only one eye has, counted with `count.py`
+in the pairs at half size; the whole numbers can't be compared with the table above, whose pairs were drawn at 1920x1080:
+
+| | only left | only right |
+|---|---|---|
+| distance 0 | 0 / 0 | 0 / 0 |
+| each eye its own | 7 / 14 | 40 / 43 |
+| `share=splashes` | 36 / 8 | 40 / 5 |
+| each eye its own again | 9 / 8 | 14 / 17 |
+
+So the two simulations don't drift apart by themselves, the surplus on the right goes away with the cure and comes back without it. That is one place and about 20 s. *Not known:* what the copies cost on the card, and how it goes together with `plants` and `streaming`, which came later.
 
 **What one run in the running game has to show.** `./live3 splash GROUPS` takes all of it at one place in about 40 to 55 s; it needs a build that knows the key and a row list made since. Photo mode doesn't help: the simulation stands still there.
 
@@ -1404,7 +1416,7 @@ The right list leaves out the clears, discards and draws into such a map. Before
 
 | | What | Switch, empty at first | Taken only if | Goes back to drawing when |
 |---|---|---|---|---|
-| 1 | Particles: one simulation for both eyes, see "White splashes in the right eye" | `[eyes] share=splashes` | built, not run in the game: every place that a pass writes to is a buffer with a copy | a pass isn't as expected; for the whole run if a view changes after recording |
+| 1 | Particles: one simulation for both eyes, see "White splashes in the right eye" | `[eyes] share=splashes` | built, ran in the game for 20 s (r26): every place that a pass writes to is a buffer with a copy | a pass isn't as expected; for the whole run if a view changes after recording |
 | 2 | Shadow maps: the sun's cascades first, then the fog's sun map, then the others | `[eyes] share=shadows` | depth only, square, at least 512; every draw into it has a block with a camera that isn't the main one; drawn on the direct queue | a draw into it has the main camera, or no block that we know; another texture in the same memory is used in the same list |
 | 3 | Cube maps, then the independent sky and ocean passes | `[eyes] share=shadows,cubes` | every pass that writes the texture is on a list of names, made from the shader bank and the captures | any other pass writes it |
 
@@ -1658,22 +1670,22 @@ So the markers stand in front of ropes and sails that are nearer than their targ
 - **One picture, one kind of draw** (*captured,* 15 frames of r5, r11, l1 and three pairs). After DLSS the interface goes into a picture of its own at the display's size, with
   its own depth, and `ComposeUICompute` lays that over the scene. All of it is two to four `ExecuteIndirect` calls with one pipeline (`PhoenixVS`, `PhoenixPSSoftMasks`): 17 and
   8 indexed draws in seven frames, 1 and 1 in six, and 2, 2, 11 and 106 in r11's frames 6 and 7 (7 is photo mode). A picture taken beside a frame with 17 and 8 shows no HUD at all (third pair), so the number of draws says nothing about what is seen.
-- **No camera, no distance** (*static,* the shader's code). A vertex has a flat place (x, y), a colour, a place in the texture and the number of its element. The place is multiplied
+- **No camera, no distance** (*static,* the shader's code). A vertex has a flat place (x, y), a colour, a place in the texture and the number of its element, which comes with the instance (below). The place is multiplied
   by rows 0, 1 and 3 of a small block (`b0/space3`, 148 bytes) that all draws of one call share. The main camera's block is bound, but the shader doesn't read it. So the game has worked out on the CPU
   where a marker lies on the screen, and **neither the true distance nor a plane near the camera reaches the GPU.** Mirage (2.5 m) and Origins (2.3 m) have such a plane.
 - **What an element is** (*static*): the pixel shader takes five rows of a list (`t0/space3`, from the block's row 8.y + 5 × the element's number): texture, mask, effects. No distance either, as far as
   the shader reads it.
-- **Where the vertices come from** (*captured*): a buffer on the card, 68 bytes a vertex (inferred from the sizes), 11 to 13 KB for each of the two calls in the world. When something in it changes, the game makes a new one and
+- **Where the vertices come from** (*captured*): a buffer on the card, 68 bytes a vertex (inferred from the sizes; in r36's recordings only the first 24 bytes hold a vertex, and the rest is probably leftover memory), 11 to 13 KB for each of the two calls in the world. When something in it changes, the game makes a new one and
   fills it from memory that the CPU can read (seen in r11's frame 6 and once in the first pair).
+- **One draw is one element** (*captured,* r36): the element's number comes with the instance (slot 1, step 1), not with each vertex. The world map's land has 38 of 3840 pixels between the eyes at every zoom (*measured,* r36).
 - **Not known:** which of the two calls holds the markers, whether their two matrices differ, and how one element differs from another in the list. No capture has a marker in view together with these buffers' contents.
   Names, health bars, prompts and the pistol's reticle very probably go the same way (inferred: between DLSS and `ComposeUICompute` the third pair's frame has nothing else but passes over the scene: two with 4 vertices and four with 24,576).
   The four small quads after it stay unidentified.
 
 ### Design
 
-1. **Own vertices for each eye instead of a moved viewport.** Mirage has a draw for each icon; here one call holds many elements. But every vertex names its element, and the buffer is small. So the mod keeps
-   what the game copies into it, and gives each eye's list a buffer of its own, with the marker's vertices moved sideways. The calls themselves stay as they are. It needs no shader and no knowledge of the indirect
-   arguments, and fading works too, through the vertices' colour. Both eyes need it: the scene is moved in each by half the shift for the screen's distance, the interface isn't.
+1. **Own vertices for each eye instead of a moved viewport.** Mirage has a draw for each icon; here one call holds many elements. But every draw is one element (r36), and the buffer is small. So the mod keeps
+   what the game copies into it, and gives each eye's list a buffer of its own, with the marker's vertices moved sideways. The calls themselves stay as they are. It needs no shader, and fading works too, through the vertices' colour. Which vertices belong to which element only the indirect arguments say (inferred from r36), so the mod has to keep those too. Both eyes need it: the scene is moved in each by half the shift for the screen's distance, the interface isn't.
    - A soft mask is asked at the flat place too, so a masked element would be cut a few pixels off. Whether markers have one, the recording must show.
    - Only if the block's matrix is flat (no x or y in row w). Else that call stays as it is.
 2. **Which elements.** The game doesn't say, so by how they move: an element belongs to the world if it stays on a fixed place in the world while the camera turns, and not on the screen. The decision is kept for that kind of element
