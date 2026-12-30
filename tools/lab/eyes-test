@@ -910,7 +910,7 @@ if [[ $what != load ]]; then
   same expose expose-beside || bad "the right eye doesn't have the left one's exposure"
   [[ $(left expose) == "$(left expose-off)" ]] || bad "one exposure for both eyes changes the left one's picture"
   said expose 'the exposure: .* the same in both eyes' && ! said expose 'the exposure: .* the right eye is' || bad "the eyes' exposures differ although they are shared, or the check didn't run"
-  said expose 'exposure: decided once for both eyes in' && ! said expose 'runs for both eyes\|no longer shared' || bad "the log doesn't say how often the exposure is shared"
+  said expose 'exposure: decided once for both eyes in .* copies of 52 bytes' && ! said expose 'runs for both eyes\|no longer shared' || bad "the log doesn't say how often the exposure is shared"
   # Twice in one list, and the picture shows both; frames in which it isn't set; everything that it uses made anew, with another size of the window.
   for n in 2 3 5; do
     [[ $n != 5 ]] || export EYES_RESIZE=120
@@ -930,15 +930,22 @@ if [[ $what != load ]]; then
   if [[ $GPU == software ]]; then
     EYES_EXPOSURE=2 run expose-narrow 'stereo=1 from_start=1 distance=0.1 share=exposure fault=narrow' picture 200 0 eye
     same expose-narrow expose-beside2 || bad "the exposure in a room that has to grow within a list"
+    (( $(grep -c 'on the card to share what runs once (exposure)' "$work/expose-narrow/anvil12-eyes.log") >= 2 )) || bad "the case with an exposure's room that has to grow doesn't have one"
+    # The texture behind a buffer of 32 bytes: its place in the room, a multiple of 256, has to move on to one of 512.
+    rules=("$main" "$eye" "watch exposure $(number expose) u1/space0,u4/space0,u2/space0")
+    EYES_EXPOSURE=2 run expose-moved 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 200 0 eye
+    same expose-moved expose-beside2 || bad "the exposure's texture between its buffers"
+    EYES_EXPOSURE=2 gpu_validated run expose-moved-validated 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 60 0 eye || bad "the validated run with the exposure's texture between its buffers"
+    rules=("$main" "$eye" "watch exposure $(number expose) u4/space0,u1/space0,u2/space0")
     # A texture that isn't what the base can hand over: the pass runs for each eye, as if nothing were asked for, and the log says so.
     EYES_EXPOSURE=4 run expose-levels-off 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
     EYES_EXPOSURE=4 run expose-levels 'stereo=1 from_start=1 distance=0.1 share=exposure report=50' picture 200 0 eye
-    same expose-levels expose-levels-off 0 && said expose-levels 'writes to u4/space0, which is no buffer with a copy, and no small texture with one' || bad "a texture that can't be shared: the pass doesn't run for each eye"
+    same expose-levels expose-levels-off 0 && said expose-levels 'writes to u4/space0, which is no buffer with a copy, and no texture of one texel with one' || bad "a texture that can't be shared: the pass doesn't run for each eye"
     run expose-other 'stereo=1 from_start=1 distance=0.1 share=splashes,plants,streaming' picture 200 0 eye
     same expose-other expose-off 0 || bad "the other switches share the exposure too"
     EYES_EXPOSURE=2 gpu_validated run expose-validated 'stereo=1 from_start=1 distance=0.1 share=exposure exposure_check=10' picture 60 0 eye || bad "the validated run with the exposure"
     EYES_EXPOSURE=2 gpu_validated run expose-validated-off 'stereo=1 from_start=1 distance=0.1' picture 60 0 eye || bad "the validated run with the exposure, not shared"
-    more=$(comm -23 <(kinds expose-validated) <(kinds expose-validated-off))
+    more=$(comm -23 <(kinds expose-validated) <(kinds expose-validated-off); comm -23 <(kinds expose-moved-validated) <(kinds expose-validated-off))
     [[ -z $more ]] || bad "sharing the exposure brings messages of the validation layer:" $more
   fi
   unset EYES_EXPOSURE; rules=("$main" "$eye")

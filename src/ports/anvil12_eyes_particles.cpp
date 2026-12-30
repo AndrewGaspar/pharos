@@ -16,7 +16,7 @@
 // (docs/STEREO_PLAN.md, "One exposure for both eyes").
 //
 // Which passes these are, and where they write, says the list of rows ("watch particles <digest> u0/space5,u0/space3"). A pass is left out only if
-// every place it writes to is a buffer, or a texture of a few texels, that has a copy for the right eye. Else it runs for both eyes, as without this.
+// every place it writes to is a buffer, or a texture of one texel, that has a copy for the right eye. Else it runs for both eyes, as without this.
 //
 // The copy goes through a buffer of ours: the left list fills it right after the last pass, before anything can reuse or change what the passes have
 // written, and the right list, which the GPU runs next, takes it from there at the same point. So neither list names the other eye's buffers, and it
@@ -28,6 +28,7 @@
 // things: a list is submitted directly before its right one (execute() in anvil12_eyes_lists.cpp), and all lists of a kind go to one queue. check() sees
 // a second queue only when a list goes there: that submission still runs as recorded, and from the next pass on nothing of this kind is shared.
 #include <algorithm>
+#include <cmath>
 
 #include "core/kept.h"
 #include "core/log.h"
@@ -38,7 +39,7 @@ namespace {
 using L = ID3D12GraphicsCommandList;
 constexpr UINT64 most_of_a_list = 512ull << 20;  // everything that one list hands over, of one kind
 UINT64 most() { return g_set.fault == Settings::full ? 5000 : most_of_a_list; }
-UINT64 grain() { return g_set.fault == Settings::full || g_set.fault == Settings::narrow ? 256 : 16ull << 20; }
+UINT64 grain(rows::Kind kind) { return g_set.fault == Settings::full || g_set.fault == Settings::narrow ? 256 : kind == rows::exposure ? 64ull << 10 : 16ull << 20; }
 // Resynced's splashes take 129 MB: 134,217,728 bytes of particles, the rest are small. Its plants' table has 209,780,736
 struct State {
   std::atomic<bool> on{}, refused{};
@@ -95,20 +96,19 @@ UINT bytes_of(DXGI_FORMAT f) {  // of the formats that such buffers have
   }
 }
 bool own(const Res* r) { return r && r->va && r->writable && r->written && r->right && !r->cpu && !r->upload && !r->gone; }
-// A texture that holds a value, not a picture: one level, one layer, and a format whose size is known. It is copied whole, by rows of 256 bytes.
-constexpr UINT widest = 64;
+// A texture that holds one value: a single texel, in a format whose size is known. In the room it takes a row of 256 bytes.
+constexpr UINT64 row = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
 bool is_texture(const Res* r) { return r->desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER; }
 bool own_texture(const Res* r) {
   if (!r || !r->writable || !r->written || !r->right || r->cpu || r->upload || r->gone) return false;
   const auto& d = r->desc;
-  return d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.MipLevels == 1 && d.DepthOrArraySize == 1 && d.SampleDesc.Count == 1 && d.Width <= widest && d.Height <= widest && bytes_of(d.Format);
+  return d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.Width == 1 && d.Height == 1 && d.MipLevels == 1 && d.DepthOrArraySize == 1 && d.SampleDesc.Count == 1 && bytes_of(d.Format);
 }
-UINT row_of(const Res* r) { return (UINT(r->desc.Width) * bytes_of(r->desc.Format) + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u); }
 Range range_of(const View& v) {  // res = null: nothing that can be copied
   if (v.kind != View::uav || v.counter || !v.res) return {};
   if (is_texture(v.res)) {
     if (!own_texture(v.res) || (v.described && (v.u.ViewDimension != D3D12_UAV_DIMENSION_TEXTURE2D || v.u.Texture2D.MipSlice || v.u.Texture2D.PlaneSlice))) return {};
-    return {v.res, 0, UINT64(row_of(v.res)) * v.res->desc.Height};
+    return {v.res, 0, row};
   }
   if (!v.described || v.u.ViewDimension != D3D12_UAV_DIMENSION_BUFFER || !own(v.res)) return {};
   const auto& b = v.u.Buffer;
@@ -154,7 +154,7 @@ void hand_over(L* list, const Range& r, ID3D12Resource* room, UINT64 at, bool se
     return;
   }
   D3D12_TEXTURE_COPY_LOCATION texture{mine}, there{room, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
-  there.PlacedFootprint = {(at + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1ull), {r.res->desc.Format, UINT(r.res->desc.Width), r.res->desc.Height, 1, row_of(r.res)}};
+  there.PlacedFootprint = {(at + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1ull), {r.res->desc.Format, 1, 1, 1, UINT(row)}};
   real<&L::CopyTextureRegion>(list, second ? &texture : &there, 0u, 0u, 0u, second ? &there : &texture, nullptr);
 }
 ComPtr<ID3D12Resource> room_for(rows::Kind kind, UINT64 bytes) {
@@ -163,7 +163,7 @@ ComPtr<ID3D12Resource> room_for(rows::Kind kind, UINT64 bytes) {
   if (room && room->GetDesc().Width >= bytes) return room;
   const D3D12_HEAP_PROPERTIES where{D3D12_HEAP_TYPE_DEFAULT};
   D3D12_RESOURCE_DESC d{};
-  d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, d.Width = (bytes + grain() - 1) / grain() * grain(), d.Height = d.DepthOrArraySize = d.MipLevels = 1;
+  d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, d.Width = (bytes + grain(kind) - 1) / grain(kind) * grain(kind), d.Height = d.DepthOrArraySize = d.MipLevels = 1;
   d.SampleDesc.Count = 1, d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
   ComPtr<ID3D12Resource> made;
   if (FAILED(real<&ID3D12Device::CreateCommittedResource>(g_device.Get(), &where, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&made)))) return nullptr;
@@ -295,7 +295,7 @@ bool take(Shared& s, const Pipeline& pipeline, const Root& root, const std::vect
   std::vector<Shared::Seen> seen;
   for (const auto& slot : pipeline.once.writes) {
     const auto found = find(slot, root, values);
-    if (!found.range.res) return EYES_NOTE_OF(kind, "a pass of %s (%s) writes to u%u/space%u, which is no buffer with a copy, and no small texture with one: it runs for both eyes", names[kind], pipeline.shaders.c_str(), slot.base, slot.space), false;
+    if (!found.range.res) return EYES_NOTE_OF(kind, "a pass of %s (%s) writes to u%u/space%u, which is no buffer with a copy, and no texture of one texel with one: it runs for both eyes", names[kind], pipeline.shaders.c_str(), slot.base, slot.space), false;
     seen.push_back(found), seen.back().kind = kind;
     const auto same = std::find_if(ranges.begin(), ranges.end(), [&](const Range& r) { return r.res == found.range.res; });
     if (same == ranges.end()) ranges.push_back(found.range);
@@ -353,7 +353,7 @@ void settle(Shared& s, L* left, L* right) {
     UINT64 at = begin;
     for (const auto& r : s.pending) {
       hand_over(list, r, room.buffer.Get(), at, second), at += room_of(r);
-      if (!second) kind.bytes += r.to - r.from;
+      if (!second) kind.bytes += is_texture(r.res) ? bytes_of(r.res->desc.Format) : r.to - r.from;
     }
     all(true);
     if (times) stamp(list, turn + second * 2 + 1);

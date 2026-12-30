@@ -394,7 +394,7 @@ void forget();  // with the GPU idle
 // Passes that run once for both eyes: a simulation of particles ([eyes] share=splashes), the layout of plants (share=plants), what the game loads of its fine geometry (share=streaming), the automatic exposure (share=exposure). anvil12_eyes_particles.cpp. All but turn() and check() belong to one list, and to
 // the thread that records it.
 namespace particles {
-struct Range {  // of a buffer; or a small texture, whole: `to` is then the bytes that it takes in the room
+struct Range {  // of a buffer; or a texture of one texel: `to` is then the bytes that it takes in the room
   Res* res;
   UINT64 from, to;
 };

@@ -1026,7 +1026,7 @@ cases, with up to 58,336 wrong pixels: two hand-overs of the same buffers in one
 
 *Cure:* `[eyes] share=exposure`, off by default (rule `watch exposure`). Only `UpdateExposure` runs once; the right eye's own `u0`, `u1` and `u3` get what the left one's hold, 52 bytes. The early readers of the next frame are right without more: the right eye's
 `UpdateLastExposure` moves on the values that it was given. Switched on in play, the picture is right in that frame, and what reads the last frame's value is right one or, for `u2`, two frames later. New in the base is the hand-over of a texture:
-one level, one layer, at most 64x64, a format of known size. Anything else, and the pass runs for both eyes, with a line in the log.
+of one texel, in a format of known size, which is all that the game needs. Anything else, and the pass runs for both eyes, with a line in the log.
 
 `[eyes] exposure_check=N`, for the lab, logs every N frames both eyes' value, aim and mean, and by how many percent the right eye is brighter. Without the cure that has to rise in r33's flight 2 where the pictures differ, or the explanation is wrong.
 

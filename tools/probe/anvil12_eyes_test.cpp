@@ -712,7 +712,7 @@ int picture(UINT frames, double stand, const char* file) {
   }
 
   // EYES_EXPOSURE=1: an automatic exposure that glides from frame to frame, with a cut in frame 90; a field in the picture shows its values. 2: set twice in each
-  // frame, in one list, and shown each time. 3: not set in every third frame. 4: its texture has two levels, which the base doesn't share. 5: in frame 120 all that
+  // frame, in one list, and shown each time. 3: not set in every third frame. 4: its texture has 2x2 texels and two levels, which the base doesn't share. 5: in frame 120 all that
   // it uses is made anew. With STAND the left eye's camera measures, as with the streaming.
   const int exposes = getenv("EYES_EXPOSURE") ? atoi(getenv("EYES_EXPOSURE")) : 0;
   ComPtr<ID3D12PipelineState> expose_measure, expose_last, expose, exposed;
