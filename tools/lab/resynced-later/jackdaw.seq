@@ -1,0 +1,21 @@
+# r40: first the harbour, four minutes at most: near things while the camera turns (for blur), a sign over a head from farther away, the zoom's first frames. Then the trip to the Jackdaw in the lab's copy of the person's save (trip-ok, once), for the lanterns at her stern; before it the Legend of the map, and the question on top of the map if one comes: written down first, never confirmed, because nobody has a picture of its text (the coordinator, 30 December). An unknown page after the trip ends the start
+REGAIN=world; LATE=17
+. "$B/p7/self/seq/missing"
+home(){ note "== the end, minute $(mins): 3D off and down from where the game stands, without the normal quit (as in r41 to r43: this save's pause menu isn't in pages.json)"; calm; finish; exit 0; }
+order(){
+  launch; s first || stop "the first look after the launch wasn't through: its checks are unknown"; s held; s lefts start; intro || home; menu m0 || home; s gen 2 quick; s lefts menu
+  part "the person's save" load
+  if [ -s "$P/save-there" ]; then echo $(( $(date +%s) + ${HARBOUR:-240} )) > "$P/harbour-end"; harbour "near things while the camera turns" v_near; harbour "a sign over a head, near and from about 15 m" v_far; harbour "zooming on the map" v_zoom; note "the harbour took $(( $(date +%s) - $(cat "$P/harbour-end") + ${HARBOUR:-240} )) s"
+    part "the Legend, and the trip to the Jackdaw" v_trip; [ ! -e "$P/on-ship" ] || part "the stern lanterns" v_stern; fi
+  note "the end: down from where the game stands"; finish; exit 0; }
+harbour(){ # a part before the trip, only while the harbour's four minutes last (the coordinator, 30 December); a failed one never costs the trip as long as the world is there again
+  if [ "$(date +%s)" -lt "$(cat "$P/harbour-end")" ]; then part "$1" "$2"; else note "== $1: LEFT OUT, the harbour's time is over"; echo "$1" >> "$P/left-out"; fi; }
+v_near(){ inworld && s nearby near; }; v_far(){ inworld && s faricon faricon; }
+v_zoom(){ # the icons on the land for it, back at the screen before the trip, whose box is read as it was rehearsed; the map ends at the farthest zoom
+  local x=0 m=; inworld || return 1; if grep -q '^markers=' "$P/keys" && [ -s "$P/together-ok" ]; then m=1; s markers front || return 1; else note "markers= isn't there: the zoom is recorded with the icons at the screen"; fi
+  openmap zm || return 1; sleep 1; s zoomstart zoomstart || x=1; for z in in out; do [ "$(date +%s)" -lt "$(cat "$P/harbour-end")" ] || { note "zooming $z is left out, the harbour's time is over"; x=1; break; }; s chartmove zoom-$z "rstick=0,$([ $z = in ] && echo 0.5 || echo -0.5) 6000ms" || x=1; done
+  s farthest zf || x=1; s maplog zoom || true; closemap zc || return 1; [ -z "$m" ] || s markers 0 || x=1; return $x; }
+openmap(){ s press back "$1" || return 1; until_page "map pause inventory" 12 || stop "after View no page that is known: nothing more is pressed"; rm -f "$P/unseen"; [ "$PAGE" = map ] || { note "View opens the page $PAGE here, not the map: closed with B"; button b; until_page world 15 || stop "B on $PAGE didn't lead back to the world"; echo world > "$P/place"; return 1; }; echo map > "$P/place"; }
+closemap(){ s press b "$1" || return 1; until_page world 15 || return 1; rm -f "$P/unseen"; echo world > "$P/place"; }
+v_trip(){ inworld && openmap tm || return 1; s rec infobox map; s legend legend || { until_page "map world" 6 || stop "with the Legend open no page that is known: nothing more is pressed"; rm -f "$P/unseen"; if [ "$PAGE" = world ]; then echo world > "$P/place"; openmap tm2 || return 1; fi; }; s trip tr || { closemap tc; return 1; }; ./live3 seen other > /dev/null 2>&1; until_page world 60 || stop "after Fast Travel no world for 60 s (last look: $LOOK): nothing more is pressed"; rm -f "$P/unseen"; echo world > "$P/place"; sleep 3; touch "$P/on-ship"; }
+v_stern(){ inworld && s hunt stern glow - 16; }
