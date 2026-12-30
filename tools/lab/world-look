@@ -274,6 +274,7 @@ class Launch:
         self.check()
         if code: raise Stop(1, "not in the story: " + text.strip()[-300:])
         self.pause(4); self.home = self.where()
+        (self.dir / "replay.txt").write_text((r := hang_record.replay()) + "\n"); say(r)
         say(f"in the world after {time.time() - self.began:.0f} s; " + re.sub(r"\s+", " ", self.head())[:400])
     def stand(self): self.look("stand", 12)
     def turn(self): self.around("turn")

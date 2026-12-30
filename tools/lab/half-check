@@ -272,6 +272,7 @@ class Launch:
         self.seen_at, self.quiet, self.world = time.time(), len(self.log()), True
         self.there()
         say(f"{self.folder.name}: at the spot after {time.time() - self.began:.0f} s")
+        (self.dir / "replay.txt").write_text((r := hang_record.replay()) + "\n"); say(r)
     def there(self): self.do("teleport", I, *a.spot.split(), timeout=150); self.pause(3)
 
     def step(self, name, off=False, **change):  # section_key=value: set, and wait until the frames have the size it means
