@@ -919,7 +919,7 @@ apply = "live"
 [option."head.recentre"]
 type = "enum"
 label = "Middle of the window view"
-help = "With a display's eye tracking. Sit as you play and choose Where I sit now: from there you see the game's own framing. If you sit to the side, it is then no longer exactly the view through a real window."
+help = "Needs a display with eye tracking. Sit as you play and choose Where I sit now: from there you see the game's own framing."
 values = [
   { value = "keep", label = "Leave it as it is" },
   { value = "here", label = "Where I sit now", help = "Takes half a second; this choice then goes back by itself." },
