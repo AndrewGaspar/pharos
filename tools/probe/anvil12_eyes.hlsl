@@ -286,9 +286,10 @@ RWTexture2D<float4> composed : register(u0);
   composed[at] = float4((hud.rgb + (1 - hud.a) * scene_picture[at].rgb) * small.x * own[31].x, 1);
 }
 [numthreads(8, 8, 1)] void stamp(uint2 at : SV_DispatchThreadID) { composed[at + uint2(600, 60)] = float4(small.y / 255., hud_picture[uint2(450, 220)].a, own[31].x * .5, 1); }
-// What it runs as "DLSS Frame Generation": between the last picture and this one. `moved_by`: where motion and depth of each place come from, in pixels of theirs.
+// What it runs as "DLSS Frame Generation": between the last picture and this one. `moved_by`: where motion and depth of each place come from, in pixels of theirs. `step`: what the motion has to have more
+// than what it holds there, because the picture was shifted by another distance in the frame before.
 Texture2D<float> depth_picture : register(t2);
-cbuffer Between : register(b0) { int from_new, index, among; int moved_by; }
+cbuffer Between : register(b0) { int from_new, index, among; int moved_by; float step; }
 [numthreads(8, 8, 1)] void between(uint2 at : SV_DispatchThreadID) {  // the pattern beside its mark must arrive to the bit
   uint2 size, guides;
   new_picture.GetDimensions(size.x, size.y);
@@ -304,7 +305,7 @@ cbuffer Between : register(b0) { int from_new, index, among; int moved_by; }
     float away = depth_picture[place];
     // The sky's blue is .07 of which DLSS's stand-in takes nine tenths; the pictures in the last rows are drawn without depth.
     bool sky = abs(now.b - .063) < .008 || outside;
-    if (any(abs(motion_picture[place].xy - wanted) > .001) || (outside && away != 0)) made = float4(0, 1, 1, 1);
+    if (any(abs(motion_picture[place].xy - float2(outside ? 0 : step, 0) - wanted) > .001) || (outside && away != 0)) made = float4(0, 1, 1, 1);
     else if (at.y < size.y - 92 && sky != (away == 0)) made = float4(1, 0, 1, 1);
   }
   if (index == among) result_history[at] = now;

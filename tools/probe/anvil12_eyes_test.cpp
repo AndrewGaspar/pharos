@@ -707,7 +707,8 @@ int picture(UINT frames, double stand, const char* file) {
       if (const UINT now = got(); std::exchange(last, now) != now) printf("Reflex, frame %u: at least %u us\n", frame, now);
     }
   };
-  // What the generator was told of each eye's camera, against where this program's camera stands. EYES_APART, EYES_SCREEN: the distance and the screen's.
+  // What the generator was told of each eye's camera, against where this program's camera stands. EYES_APART, EYES_SCREEN: the distance and the screen's. With two
+  // of these (2,1.25) the screen moves on the way, and the matrix to the frame before has to know both.
   struct Told {
     float to_clip[16], from_clip[16], to_before[16], from_before[16], place[3], up[3], right[3], ahead[3], near_plane, far_plane, tall, shape;
     UINT calls, reset;
@@ -718,10 +719,16 @@ int picture(UINT frames, double stand, const char* file) {
     static const auto told_of = reinterpret_cast<BOOL (*)(int, void*)>(GetProcAddress(GetModuleHandleW(L"_nvngx.dll"), "standin_told"));
     static UINT seen_calls[2];
     const double apart = getenv("EYES_APART") ? atof(getenv("EYES_APART")) : 0, screen_at = getenv("EYES_SCREEN") ? atof(getenv("EYES_SCREEN")) : 0;
-    const double part = screen_at > 0 ? std::lround(fx * apart / screen_at * W / 4) / double(W) : 0;
+    const auto part_at = [&](double metres) { return metres > 0 ? std::lround(fx * apart / metres * W / 4) / double(W) : 0; };
+    const char* second = getenv("EYES_SCREEN") ? strchr(getenv("EYES_SCREEN"), ',') : nullptr;
+    static double parts[2]{-1, -1};
     for (int eye = 0; eye < 2; ++eye) {
       Told t;
       if (!told_of || !told_of(eye, &t) || t.calls == seen_calls[eye]) continue;
+      double part = part_at(screen_at);
+      if (const double told = (eye ? 1 : -1) * t.to_clip[8] / (2 * t.to_clip[11]); second && std::abs(told - part_at(atof(second + 1))) < std::abs(told - part)) part = part_at(atof(second + 1));
+      const double part_before = t.reset || parts[eye] < 0 ? part : parts[eye];
+      parts[eye] = part;
       // In the first frame in 3D the base doesn't know the lens yet: nothing is moved for the screen's distance, neither the picture nor what goes with it.
       if (const bool first = !std::exchange(seen_calls[eye], t.calls); first && part > 0) continue;
       // Presented by another thread, the game may have sent the next frame already. Then the history begins anew, and nothing generated is shown.
@@ -731,7 +738,7 @@ int picture(UINT frames, double stand, const char* file) {
       }
       const auto f = camera_at(frame);
       const auto now = f.now.beside(eye ? apart : 0), before = f.before.beside(eye ? apart : 0);
-      const auto seen_by = [&](const Camera& c, const double (&at)[3], double (&out)[4]) {
+      const auto seen_by = [&](const Camera& c, const double (&at)[3], double (&out)[4], double part) {
         const M all = lens(fx, fy, 0, 0) * c.to_view();
         for (int i = 0; i < 4; ++i) out[i] = all.m[i][0] * at[0] + all.m[i][1] * at[1] + all.m[i][2] * at[2] + all.m[i][3];
         out[0] += (eye ? 2 : -2) * part * out[3];
@@ -742,7 +749,7 @@ int picture(UINT frames, double stand, const char* file) {
       static constexpr double places[3][3] = {{9, 12, 2.5}, {12, 5, 4}, {10.5, 17, 3.2}};
       for (const auto& at : places) {
         double a[4], b[4], c[4], d[4];
-        seen_by(now, at, a), seen_by(before, at, b), through(t.to_before, a, c), through(t.from_before, b, d);
+        seen_by(now, at, a, part), seen_by(before, at, b, part_before), through(t.to_before, a, c), through(t.from_before, b, d);
         for (int i = 0; i < 2; ++i) camera_off = std::max({camera_off, std::abs(c[i] / c[3] - b[i] / b[3]), std::abs(d[i] / d[3] - a[i] / a[3])});
         double view[4];
         through(t.from_clip, a, view), through(t.to_clip, view, c);

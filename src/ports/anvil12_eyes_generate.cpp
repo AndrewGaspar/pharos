@@ -31,7 +31,8 @@ std::mutex g_status_lock;
 std::string g_status = "off";
 
 // ---------------------------------------------------------------- guides
-// Motion as parts of the picture, towards the frame before. What the shift brings in from outside is far away and stands still.
+// Motion as parts of the picture, towards the frame before. What the shift brings in from outside is black, far away and stands still.
+// `step`: how much further this eye's picture is shifted than the frame before was, as with a lens that zooms. Its motion then points back by that much more.
 constexpr char convert_code[] = R"(
 Texture2D<float4> motionIn : register(t0);
 Texture2D<float4> depthIn : register(t1);
@@ -41,13 +42,14 @@ cbuffer Constants : register(b0) {
   uint2 size; uint2 motionSize;
   float2 scale; uint2 motionBase;
   uint2 depthBase; int from; float away;
+  float step;
 }
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
   if (any(id.xy >= size)) return;
   int2 at = int2(id.xy) + int2(from, 0);
   if (at.x < 0 || at.x >= int(size.x)) { motionOut[id.xy] = 0; depthOut[id.xy] = away; return; }
   uint2 p = uint2(at), m = all(motionSize == size) ? p : min(uint2((p + .5) * float2(motionSize) / float2(size)), motionSize - 1);
-  motionOut[id.xy] = motionIn.Load(int3(motionBase + m, 0)).xy * scale;
+  motionOut[id.xy] = motionIn.Load(int3(motionBase + m, 0)).xy * scale + float2(step, 0);
   depthOut[id.xy] = depthIn.Load(int3(depthBase + p, 0)).x;
 })";
 struct Constants {
@@ -55,7 +57,7 @@ struct Constants {
   float scale[2];
   UINT motion_base[2], depth_base[2];
   int from;
-  float away;
+  float away, step;
 };
 struct Guides {  // a set for each frame that isn't generated from yet: the game can have sent the next one by then, and on another queue than the swapchain's
   UINT width{}, height{};
@@ -74,7 +76,7 @@ struct Turn {  // of the views that one frame's two lists use. They aren't writt
   bool reset{}, jittered{}, inverted{};
   // As the frame was drawn: with the next one these can be others.
   unsigned moves{};
-  int by{};
+  int by{}, by_before{};  // of this frame and of the one before, whether that one had a turn or not
   UINT across{};
   double aside{};
   // As the lists were sent. By the time the picture is presented, from another thread perhaps, the game can have begun the next frame.
@@ -99,6 +101,7 @@ struct Converter {
     UINT64 value{};
   } ran[turns];  // one for each turn, on the queue that its lists were sent to. It outlives what the turn holds
   UINT64 number{};
+  int by{};  // of the last frame
 };
 std::mutex g_guides_lock;
 auto& g_converter = aco::kept<Converter>();
@@ -172,17 +175,17 @@ bool g_viewed{};
 struct Told {  // what the generator is told of one eye's camera. The matrices have to live as long as the call
   float to_clip[16], from_clip[16], to_before[16], from_before[16], place[3], up[3], right[3], ahead[3], near_plane, far_plane, tall, shape;
 };
-// The camera stands `aside` metres to the right of the game's, and its picture is moved to the right by `shift`, a part of the picture's width.
-bool tell(const View& v, const M& lens_before, double aside, double shift, bool inverted, Told& out) {
+// The camera stands `aside` metres to the right of the game's, and its picture is moved to the right by `shift`, a part of the picture's width; the frame before by `shift_before`.
+bool tell(const View& v, const M& lens_before, double aside, double shift, double shift_before, bool inverted, Told& out) {
   const auto placed = [&](M m) {
     for (int i = 0; i < 3; ++i) m[12 + i] += m[i] * aside;
     return m;
   };
-  M moved{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2 * shift, 0, 0, 1};
-  const M now = placed(v.now), before = placed(v.before), to_clip = times(v.lens, moved);
+  const auto by = [](double part) { return M{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2 * part, 0, 0, 1}; };
+  const M now = placed(v.now), before = placed(v.before), to_clip = times(v.lens, by(shift));
   M from_clip, world_to_before, from_before;
   if (!invert(to_clip, from_clip) || !invert(before, world_to_before)) return false;
-  const M to_before = times(times(from_clip, times(now, world_to_before)), times(lens_before, moved));
+  const M to_before = times(times(from_clip, times(now, world_to_before)), times(lens_before, by(shift_before)));
   if (!invert(to_before, from_before)) return false;
   for (int i = 0; i < 16; ++i) out.to_clip[i] = float(to_clip[i]), out.from_clip[i] = float(from_clip[i]), out.to_before[i] = float(to_before[i]), out.from_before[i] = float(from_before[i]);
   const double w = v.lens[11];  // 1: the camera looks along its third axis; -1: against it
@@ -496,7 +499,10 @@ struct Session {
     const unsigned more = std::min(multiplier - 1, most());
     if (!prepare({UINT(d.Width) / 2, d.Height, d.Format, t.guides->width, t.guides->height, more})) return failed ? failed : "";
     if (!presenter->join(1)) return "";  // the display doesn't keep up
-    bool reset = !continued || several || t.reset || t.moves != moves || pair.swapped != swapped || t.by != shift;
+    // Another shift alone is no reason: motion and camera say how far the picture has moved, as long as the frame before is the one that the history ends with.
+    const char* anew = !continued ? "the first one, or some were left out" : several ? "more than one frame's motion is there" : t.reset ? "DLSS begins anew" : t.moves != moves ? "another distance or other groups"
+                       : pair.swapped != swapped ? "the eyes changed sides" : t.by_before != shift ? "the frame before isn't known" : nullptr;
+    bool reset = anew;
     // With one way the generator's history has the HUD, with the other it hasn't: it begins anew, and that frame shows the drawn picture alone. A pass
     // that is missing now and then, as in a cutscene, must not do that again and again.
     if (!continued) settling = 4;
@@ -506,7 +512,7 @@ struct Session {
     const bool way = clean && (hudless || reset || settling || caught >= 10) && ready_overlay();
     if (settling) --settling;
     if (way != hudless) {
-      hudless = way, reset = true;
+      hudless = way, reset = true, anew = anew ? anew : "the HUD";
       static unsigned said;
       if (said++ < 20) ACO_LOG("eyes: frame %u: generated pictures are made %s the HUD", g_frame.load(), way ? "without" : "with");
     }
@@ -514,9 +520,9 @@ struct Session {
     begun = reset ? begun + 1 : 0;
     if (begun == 60) ACO_LOG("eyes: the history has begun anew 60 frames in a row%s: nothing is generated", several ? ", because more than one frame's motion is there at each present" : "");
     static Told told[2];
-    const double part = double(t.by) / t.across;
+    const double part = double(t.by) / t.across, part_before = reset ? part : double(t.by_before) / t.across;
     for (int eye = 0; eye < 2; ++eye)
-      if (!tell(view, reset ? view.lens : lens_before, eye ? t.aside : 0, eye ? part : -part, t.inverted, told[eye])) return "";
+      if (!tell(view, reset ? view.lens : lens_before, eye ? t.aside : 0, eye ? part : -part, eye ? part_before : -part_before, t.inverted, told[eye])) return "";
     lens_before = view.lens;
     const int s = int(frames & 1);
     auto& set = sets[s];
@@ -584,7 +590,7 @@ struct Session {
     clean_before = hudless ? t.clean : nullptr;
     presenter->enqueue(job);
     if (frames <= 2 || reset)
-      ACO_LOG("eyes: frame %u: generating %u for each frame, from #%llu%s; jitter %.3f %.3f, moved %d of %u, at %.2f %.2f %.2f", g_frame.load(), more, (unsigned long long)frames, reset ? ", the history begins" : "",
+      ACO_LOG("eyes: frame %u: generating %u for each frame, from #%llu%s%s%s; jitter %.3f %.3f, moved %d of %u, at %.2f %.2f %.2f", g_frame.load(), more, (unsigned long long)frames, reset ? ", the history begins (" : "", reset ? anew : "", reset ? ")" : "",
               t.jitter[0], t.jitter[1], t.by, t.across, told[0].place[0], told[0].place[1], told[0].place[2]);
     return nullptr;
   }
@@ -813,6 +819,7 @@ void guides(L* left, L* right, const NVSDK_NGX_Parameter* params, int flags, int
   if (!usable) return;
   std::lock_guard guard(g_guides_lock);
   auto& all = g_converter;
+  const int by_before = std::exchange(all.by, by);
   if (!open_converter()) return EYES_NOTE("motion and depth can't be copied: no frames are generated");
   std::erase_if(all.sets, [&](const auto& g) { return g.use_count() == 1 && (g->width != c.size[0] || g->height != c.size[1]); });
   auto free = std::find_if(all.sets.begin(), all.sets.end(), [&](const auto& g) { return g.use_count() == 1; });
@@ -833,7 +840,7 @@ void guides(L* left, L* right, const NVSDK_NGX_Parameter* params, int flags, int
   *t = {};
   t->guides = *free, t->sent = std::make_shared<std::atomic<bool>>(false), t->number = ++all.number;
   t->jitter[0] = part(NVSDK_NGX_Parameter_Jitter_Offset_X, 0), t->jitter[1] = part(NVSDK_NGX_Parameter_Jitter_Offset_Y, 0);
-  t->moves = moves_changed(), t->by = by, t->across = width, t->aside = moving().distance;
+  t->moves = moves_changed(), t->by = by, t->by_before = by_before, t->across = width, t->aside = moving().distance;
   t->reset = reset, t->jittered = flags & NVSDK_NGX_DLSS_Feature_Flags_MVJittered, t->inverted = inverted;
   auto* dev = g_device.Get();
   const UINT step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV), first = UINT(t - all.all) * views;
@@ -847,6 +854,7 @@ void guides(L* left, L* right, const NVSDK_NGX_Parameter* params, int flags, int
     v.Format = read_as(dd.Format), real<&D::CreateShaderResourceView>(dev, depth[eye], &v, cpu(1));
     auto *m = t->guides->motion[eye].Get(), *z = t->guides->depth[eye].Get();
     real<&D::CreateUnorderedAccessView>(dev, m, nullptr, nullptr, cpu(2)), real<&D::CreateUnorderedAccessView>(dev, z, nullptr, nullptr, cpu(3));
+    c.step = moved == 0 && g_set.fault == Settings::torn ? 0.f : float(eye ? by_before - by : by - by_before) / float(width);
     c.from = eye ? -moved : moved;  // the left eye's picture goes to the left, so each place shows what was to its right
     ID3D12DescriptorHeap* heaps[] = {all.heap.Get()};
     change(list, {m, z}, readable, writes);

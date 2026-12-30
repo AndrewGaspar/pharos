@@ -197,6 +197,10 @@ frames() {
   EYES_FREEZE=1 EYES_SCREEN=2 EYES_CHECK=11 run frames-still "$on multiplier=4 convergence=2" picture 120 0 eye
   shown frames-still --multiplier 4 || bad "with a standing camera at 4x a picture is missing or in the wrong place"
   shown frames-still --marked 600 && cameras frames-still 100 || bad "motion, depth or camera don't belong to the picture that is moved for the screen's distance"
+  # The screen comes nearer on the way, so the picture is shifted further from one frame to the next, as when a lens zooms. That is no reason to begin anew.
+  EYES_SCRIPT='80:convergence=1.25' EYES_FREEZE=1 EYES_SCREEN=2,1.25 EYES_CHECK=8888 run frames-nearer "$on multiplier=4 convergence=2" picture 160 0 eye
+  shown frames-nearer --multiplier 4 --marked 600 && cameras frames-nearer 200 || bad "when the picture is shifted further, motion, depth or camera are wrong, or generated pictures are missing"
+  [[ $(grep -c 'the history begins' "$work/frames-nearer/anvil12-eyes.log") == 1 ]] || bad "the history begins anew because the picture is shifted further"
   EYES_FREEZE=1 run frames-frozen "$on multiplier=3" picture 140 0 eye  # DLSS's history comes to rest first
   shown frames-frozen --multiplier 3 --from 90 --still || bad "a generated picture isn't its eye's, or not on its eye's side"
   STEREO=$(printf '[stereo]\r\nmode=sbs\r\nseparation=50\r\nconvergence=2\r\nswap=1\r\n') EYES_FREEZE=1 EYES_SCREEN=2 EYES_CHECK=11 run frames-swapped "after=40 dlss=1 hz=1000 generate=1 multiplier=2" picture 120 0 eye

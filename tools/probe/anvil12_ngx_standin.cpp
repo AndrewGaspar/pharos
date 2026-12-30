@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -53,6 +54,7 @@ struct Told {  // as in anvil12_eyes_test.cpp
 struct Feature {
   int generator{};  // 1, 2, ...: one of the generators, in the order they were made
   Told told{};
+  float shift{}, shift_before{};  // of the picture, as the matrices say
   unsigned handle{};  // what the caller holds points here
   ComPtr<ID3D12Device> device;
   ComPtr<ID3D12RootSignature> root;
@@ -109,8 +111,12 @@ NVSDK_NGX_Result generate(L* list, Feature* f, const NVSDK_NGX_Parameter* params
   ID3D12DescriptorHeap* heaps[] = {f->heap.Get()};
   list->SetDescriptorHeaps(1, heaps), list->SetComputeRootSignature(f->root.Get()), list->SetPipelineState(f->state.Get());
   list->SetComputeRootDescriptorTable(0, {f->heap->GetGPUDescriptorHandleForHeapStart().ptr + first * f->step});
-  const int c[4] = {int(t.reset), int(index), int(count), f->generator % 2 || check == 9999 ? check : -check};  // the left eye's is made first
-  list->SetComputeRoot32BitConstants(1, 4, c, 0);
+  // EYES_CHECK=8888: motion and depth have to be moved as the matrices say that the picture is, and motion has to know how it was moved in the frame before.
+  if (index == 1) f->shift_before = f->shift, f->shift = t.to_clip[8] / (2 * t.to_clip[11]);
+  const bool told = check == 8888;
+  const int c[4] = {int(t.reset), int(index), int(count), told ? -int(std::lround(f->shift * float(motion->GetDesc().Width))) : f->generator % 2 || check == 9999 ? check : -check};  // the left eye's is made first
+  const float step = told && !t.reset ? f->shift_before - f->shift : 0;
+  list->SetComputeRoot32BitConstants(1, 4, c, 0), list->SetComputeRoot32BitConstants(1, 1, &step, 4);
   list->Dispatch((f->width + 7) / 8, (f->height + 7) / 8, 1);
   D3D12_RESOURCE_BARRIER x{D3D12_RESOURCE_BARRIER_TYPE_UAV};
   list->ResourceBarrier(1, &x);
@@ -158,7 +164,7 @@ EXPORT NVSDK_NGX_Result NVSDK_NGX_D3D12_CreateFeature(L* list, NVSDK_NGX_Feature
   const D3D12_DESCRIPTOR_RANGE ranges[] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, generator ? 3u : 2u, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, generator ? 3u : 2u}};
   D3D12_ROOT_PARAMETER p[2]{};
   p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, p[0].DescriptorTable = {2, ranges};
-  p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, p[1].Constants = {0, 0, 4};
+  p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, p[1].Constants = {0, 0, 5};
   const D3D12_ROOT_SIGNATURE_DESC rd{2, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
   ComPtr<ID3DBlob> blob;
   D3D12_COMPUTE_PIPELINE_STATE_DESC c{};
