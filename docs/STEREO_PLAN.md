@@ -1753,13 +1753,51 @@ Whether the right eye's camera really stands beside the left one there can't be 
 - **At the screen:** tabs, Quest Log, compass rose, region and difficulty, zoom, button hints.
 - **Region names (plate, skull, name): on the land too in the first version.** They are free to float, and this is the simplest: names and icons then needn't be told apart. That matters because nothing shows yet that they can be: a skull is drawn like an icon. If somebody wants them higher later, the recording has to show a sure mark first (the plate's texture,
   say), and the plate, skull and name get one depth together.
-- **Depth, first version: one shift for everything that belongs to the land**, the depth of the land at the picture's centre. The land has one shift everywhere at this zoom, so no icon needs a reading of its own and nothing can jitter or tear. Whether that still holds zoomed in is to be measured; if not, the land under the icon's lowest point.
-  Nothing here covers anything, so `front` and `through` are the same.
-- **Telling land from menu:** panning and zooming move the first kind, all in the same way, and not the second. The ring is the exception if it stays at the centre while the land moves; it and its box are then named by their elements. **At opening** nothing has moved yet, so the default is the other way round than in the world: *an element belongs to the
-  land unless it is known to stay*. The menu's elements should stand at the same places each time the map opens; they are learned once and remembered between runs, and a list for a first start can come with the mod. If the recording shows the two kinds in different calls or apart in the element list, that replaces the list.
-- **How the mod knows that the map is open** is open too: the camera's height, or the first call's elements.
+- **One shift for everything that belongs to the land.** The land has the same shift everywhere and at every zoom (measured, r36), so no icon needs a reading of its own and nothing can jitter or tear. Nothing here covers anything, so `front` and `through` are the same.
 - **Relief: left out.** *Live* (log): the map's camera stands 5,800 to 10,200 m up. *Calculated* for 5,800 m: 65 mm gives a 100 m mountain far less than a thousandth of a pixel, and 5 pixels would need eyes 1.4 km apart: a toy landscape. A possible extra later. Origins and Odyssey have none added either: their maps use the same eye distance as the world (docs/STEREO.md).
   The map's camera has a lens for 19 pixels, and the picture showed 24: the land was not moved at all, and the shift was still the world's ("Flat while the lens changes").
+
+#### Design: the land's icons go through a moved viewport
+
+*Written 30 December 2026, not run in the game.* It replaces, for the map, the plan above to give each eye vertices of its own: r36 shows that one draw is one element, so the elements can be parted by the draws (17,520 draws in 120 frames on the map, 2,643 and 2,200 in play: one instance each, numbered like the draw, and no two share a vertex).
+
+**Drawing.** `src/ports/anvil12_eyes_worldmap.cpp`. While the map is open, each indirect call of the interface is recorded as six: the first, third and fifth for the menu, the others for the land. Each has room for all draws of the call, in memory of ours, and what belongs to another one is empty there (no indices, no instances). So the order of drawing stays the game's. The land's calls go through a viewport that is moved to the side by whole pixels, to the left in the left eye and to the right in the right one.
+
+- *Which draw goes where* is decided when the list is submitted, because the game may write its vertices, matrices and draws until then. The viewport's shift has to be known while recording. If the eyes' lists turn out not to go together (3D is just ending), all goes into the first call, which isn't moved.
+- *The soft masks move along* (static, both pixel shaders of the recording): they take the element's own place from the vertex shader and never ask for the pixel's. Moved vertices would have been cut a few pixels off.
+- *At the picture's edge* the moved viewport leaves a strip as wide as the shift without icons. The scene's picture lacks the same strip.
+- *Left as the game has it:* a call with a count buffer, with more than 512 draws, with arguments the CPU can't read, with another viewport than the whole picture, or whose menu and land take turns more than five times.
+
+**How far.** The land's shift in each eye's picture: the one that the last pictures really got after DLSS (screen's distance, eye distance and lens are in it), scaled to the interface's size, and for the right eye less `2 × shift × screen's distance / land's distance`, because it stands beside the left one. For land 5,800 m away and a screen at 4 m that is a thirtieth of a pixel, so nothing. The fixed 38 of 3840 stands nowhere.
+
+**When: two signs, and both are needed in every frame.**
+
+1. *The depth* of the left eye's picture, 1,080 places of it, as `max_crossed` reads it: at least a tenth shows something nearer than 100 km, and at most one place in a hundred is nearer than 1,000 m. The land's distance is the middle one of those. An empty depth, as on a loading screen, isn't a map. It is read four frames late, so that the card is done.
+2. *The interface* of the very frame that is drawn, read on the CPU as its list is submitted. The first call begins with an element that covers the whole picture. A later call of at most four elements begins with a square around the middle of the picture, 5 to 25 % of its height, all of it close to the middle, and has a text right below the square: the ring and its coordinates.
+
+So **the end is sharp**: the first frame without the map's interface is drawn as the game has it, however late the depth is. **The beginning is late** by the depth's four frames and one more, 170 ms at 30 frames a second (calculated; the test measures the frames). Until then the icons stand at the screen, as today.
+
+**What lies on the land** (`src/ports/anvil12_map_icons.h`, no graphics card needed):
+
+- in the first call: everything from the first element on that neither covers the picture nor is faint (at most a quarter solid). Before it come the background and the menu's ornaments, which are 10 to 20 % solid.
+- the ring's call.
+- in any other call: a panel whose side touches the ring's, level with the middle, and what is drawn after it and lies on it. That is the info box.
+- nothing else. If the contents of a buffer aren't known, that call stays at the screen; if the first or the ring's isn't known, all of it does.
+
+*Tried* on six frames of each of r36's recordings: on the map every element is sorted as decided above; in both recordings from play nothing is taken for the map. But that map stood still, so **one view is all that is shown.**
+
+**What can go wrong, and how it would look:**
+
+| | What one would see |
+|---|---|
+| an ornament of the menu becomes more solid than a quarter, or something of the menu is drawn after the first icon | that piece stands at the land's depth, 19 pixels off in each eye |
+| the first icon in the order is a faded one | that icon stays at the screen until a solid one is drawn before it |
+| the map's camera has another near plane than the world's | the depth sign fails: all as today. The log says nothing then |
+| the ring follows a mouse | the second sign fails: all as today. The log says so after 120 frames |
+| a spyglass with a far view, a full-screen frame, a round one in the middle *and* a text right below it | its frame would jump. r38 is to record one |
+| 3D or the option is switched on while the map is open | the interface's buffers were filled before anybody looked: at the screen until the game fills them again |
+
+**The option:** `stereo.markers`, off unless set. `front`, `through` and `1` all switch this on; markers in the world don't exist yet. It also makes the mod read each copy into a buffer for vertices or indices of up to 1 MB as it is submitted (about 1.5 MB of copies of all kinds in a frame, captured, r11); the cost isn't measured.
 
 ### What is missing
 

@@ -28,7 +28,13 @@ inline Land on_land(const std::vector<Call>& calls, float width, float height) {
     const auto& b = call[0];
     const float wide = b.x1 - b.x0, tall = b.y1 - b.y0;
     if (!(wide > h * .05f && wide < h * .25f) || std::abs(wide - tall) > h * .003f || std::abs(b.x0 + b.x1 - width) > h * .006f || std::abs(b.y0 + b.y1 - height) > h * .006f) continue;
-    if (std::all_of(call.begin(), call.end(), [&](const Box& e) { return std::max(mid[0] - e.x0, e.x1 - mid[0]) < h * .2f && std::max(mid[1] - e.y0, e.y1 - mid[1]) < h * .2f; })) ring = c;
+    // Its coordinates stand right below it. A spyglass or a sight may well have a ring in the middle, but nothing like that.
+    const auto below = [&](const Box& e) {
+      const float x = (e.x0 + e.x1) / 2 - mid[0], y = (e.y0 + e.y1) / 2 - mid[1];
+      return std::abs(x) < h * .02f && y > tall * .3f && y < tall * .8f && e.y1 - e.y0 < tall / 2;
+    };
+    const auto close = [&](const Box& e) { return std::max(mid[0] - e.x0, e.x1 - mid[0]) < h * .2f && std::max(mid[1] - e.y0, e.y1 - mid[1]) < h * .2f; };
+    if (std::all_of(call.begin(), call.end(), close) && std::any_of(call.begin() + 1, call.end(), below)) ring = c;
   }
   if (!ring) return {};
   Land land(calls.size());
