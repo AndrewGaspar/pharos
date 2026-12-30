@@ -410,6 +410,7 @@ target_link_options(dlssg-shape-test PRIVATE -static -static-libgcc -static-libs
 target_link_libraries(dlssg-shape-test PRIVATE d3d12 dxgi dxguid uuid advapi32)
 # Whether DLSS 5 runs through the driver's NGX core (tools/lab/neural-test), and a stand-in for that core; never packaged.
 add_executable(neural-test EXCLUDE_FROM_ALL tools/probe/neural_test.cpp src/neural/bridge.cpp src/dlss/ngx.cpp src/dlss/kernels.cpp src/core/log.cpp)
+target_compile_definitions(neural-test PRIVATE NEURAL_TEST)
 add_library(neural-ngx-standin SHARED EXCLUDE_FROM_ALL tools/probe/neural_ngx_standin.cpp)
 set_target_properties(neural-ngx-standin PROPERTIES OUTPUT_NAME _nvngx PREFIX "" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/neural-test")
 set_target_properties(neural-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/neural-test")

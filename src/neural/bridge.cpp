@@ -72,13 +72,21 @@ bool Bridge::start(ID3D11Device* d11, ID3D12Device* d12, HMODULE core) {
     for (auto& a : s.at) if (FAILED(hr = d11->CreateQuery(&stamp, &a))) return broken("query", hr);
   }
   if (FAILED(hr = d12->CreateCommandList(0, q.Type, slot_[0].allocator.Get(), nullptr, IID_PPV_ARGS(&list_))) || FAILED(hr = list_->Close())) return broken("list", hr);
-  HANDLE h{};
-  if (FAILED(hr = d11_->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(&in11_))) || FAILED(hr = in11_->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &h))) return broken("the fence there", hr);
-  hr = d12->OpenSharedHandle(h, IID_PPV_ARGS(&in12_)), CloseHandle(h);
-  if (FAILED(hr)) return broken("the fence there, opened", hr);
-  if (FAILED(hr = d12->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&out12_))) || FAILED(hr = d12->CreateSharedHandle(out12_.Get(), nullptr, GENERIC_ALL, nullptr, &h))) return broken("the fence back", hr);
-  hr = d11_->OpenSharedFence(h, IID_PPV_ARGS(&out11_)), CloseHandle(h);
-  if (FAILED(hr)) return broken("the fence back, opened", hr);
+#ifdef NEURAL_TEST
+  if (!fences_) {
+    ACO_LOG("neural: TEST ONLY: the two shared fences are REPLACED by waiting on the processor; this is no test of the real bridge's fences or of its times");
+    if (FAILED(hr = d12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&out12_)))) return broken("the replacement's fence", hr);
+  } else
+#endif
+  {
+    HANDLE h{};
+    if (FAILED(hr = d11_->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(&in11_))) || FAILED(hr = in11_->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &h))) return broken("the fence there", hr);
+    hr = d12->OpenSharedHandle(h, IID_PPV_ARGS(&in12_)), CloseHandle(h);
+    if (FAILED(hr)) return broken("the fence there, opened", hr);
+    if (FAILED(hr = d12->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&out12_))) || FAILED(hr = d12->CreateSharedHandle(out12_.Get(), nullptr, GENERIC_ALL, nullptr, &h))) return broken("the fence back", hr);
+    hr = d11_->OpenSharedFence(h, IID_PPV_ARGS(&out11_)), CloseHandle(h);
+    if (FAILED(hr)) return broken("the fence back, opened", hr);
+  }
   const D3D12_QUERY_HEAP_DESC clocks{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, ring * 2, 0};
   D3D12_RESOURCE_DESC b{};
   b.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, b.Width = ring * 2 * sizeof(UINT64), b.Height = b.DepthOrArraySize = b.MipLevels = 1, b.SampleDesc.Count = 1, b.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -113,6 +121,17 @@ bool Bridge::wait(UINT64 value) {
   return !lost_;
 }
 
+#ifdef NEURAL_TEST
+bool Bridge::wait11() {
+  const D3D11_QUERY_DESC d{D3D11_QUERY_EVENT, 0};
+  ComPtr<ID3D11Query> q;
+  if (FAILED(d11_->CreateQuery(&d, &q))) return false;
+  ctx_->End(q.Get()), ctx_->Flush();
+  HRESULT hr;
+  for (const double end = now_ms() + 35000; (hr = ctx_->GetData(q.Get(), nullptr, 0, 0)) == S_FALSE && now_ms() < end;) Sleep(0);
+  return hr == S_OK;
+}
+#endif
 UINT64 Bridge::submit(UINT64 after) {
   if (after) queue_->Wait(in12_.Get(), after);
   ID3D12CommandList* one[] = {list_.Get()};
@@ -294,9 +313,18 @@ bool Bridge::run(ID3D11DeviceContext* ctx, const Frame11& f, const Look& look) {
   ctx->CopyResource(motion_.t11.Get(), f.motion);
   ctx->End(s.at[1].Get());
   if (!ok) return ctx->End(s.span.Get()), refuse("a change of format", NVSDK_NGX_Result_Fail);
-  ctx_->Signal(in11_.Get(), ++in_), ctx_->Flush();
-  s.done = submit(in_);
-  ctx_->Wait(out11_.Get(), s.done);
+#ifdef NEURAL_TEST
+  if (!fences_) {
+    if (!wait11()) return refuse("waiting for Direct3D 11", NVSDK_NGX_Result_Fail);
+    s.done = submit(0);
+    if (!wait(s.done)) return refuse("waiting for Direct3D 12", NVSDK_NGX_Result_Fail);
+  } else
+#endif
+  {
+    ctx_->Signal(in11_.Get(), ++in_), ctx_->Flush();
+    s.done = submit(in_);
+    ctx_->Wait(out11_.Get(), s.done);
+  }
   ctx->End(s.at[2].Get());
   if (!floats) ctx->CopyResource(f.picture, result_.t11.Get());
   else if (!convert(f.feed.as == Feed::light ? to_code_.Get() : same_.Get(), result_.t11.Get(), f.picture)) ok = refuse("the way back", NVSDK_NGX_Result_Fail);

@@ -406,13 +406,15 @@ bool judge(const char* name, const Bytes& before, const Bytes& after) {
 }
 
 // ---- `bridge`: the picture is Direct3D 11's, the network runs on Direct3D 12. ----
-int over_the_bridge(const nr::Look& look) {
+int over_the_bridge(const nr::Look& look, bool fences) {
   D3D11 game;
   game.start();  // with NGX on Direct3D 11 as well, as in the game
   ComPtr<ID3D12Device> d12;
   CHECK(D3D12CreateDevice(game.adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&d12)));
   ngx_init("D3D12", d12.Get());
   auto* bridge = new nr::Bridge;  // its thread goes on until the process ends
+  const char* const replaced = "NOTE: THE FENCES ARE REPLACED by waiting on the processor: this run says nothing about the real bridge's fences or its times";
+  if (!fences) bridge->replace_fences(), puts(replaced);
   // The game's depth has a type that isn't fixed, as Origins' has.
   ComPtr<ID3D11Texture2D> depth11;
   D3D11_TEXTURE2D_DESC d;
@@ -504,6 +506,7 @@ int over_the_bridge(const nr::Look& look) {
     seen(1, &b[0], &b[1]);
     if (b[0] - a[0] != 5 || b[1] - a[1] != 5 || wrong(picture, game.result())) printf("FAILED: without history and depth\n"), good = false;
   }
+  if (!fences) puts(replaced);
   puts(good ? "DONE" : "FAILED: a picture wasn't written or didn't change");
   return good ? 0 : 1;
 }
@@ -633,8 +636,10 @@ int main(int argc, char** argv) {
   GetModuleFileNameW(core, path, MAX_PATH);
   printf("NGX core: %ls\n", path);
   const bool feed = !strcmp(argv[2], "input");
-  if (!strcmp(argv[2], "bridge")) {
-    const int code = over_the_bridge(look);
+  const bool nofence = !strcmp(argv[2], "bridge-nofence");  // the stand-in only: see Bridge::replace_fences
+  if (nofence && !standin) printf("FAILED: the fences are only replaced with the stand-in\n"), give_up();
+  if (nofence || !strcmp(argv[2], "bridge")) {
+    const int code = over_the_bridge(look, !nofence);
     fflush(stdout);
     TerminateProcess(GetCurrentProcess(), UINT(code));
   }

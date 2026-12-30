@@ -1,10 +1,11 @@
 #!/bin/bash
 # Does DLSS 5 run through the driver's NGX core? tools/probe/neural_test.cpp says what is tried; no game, no window. docs/DLSS5.md
-#   GPU=software|amd|nvidia tools/lab/neural-test PICTURE [11] [12] [bridge] [input]     SIZE=<of the picture, 1280x720>  SHARE=<depth and motion, 0.667>  PRESET=<2>
+#   GPU=software|amd|nvidia tools/lab/neural-test PICTURE [11] [12] [bridge] [bridge-nofence] [input]     SIZE=<of the picture, 1280x720>  SHARE=<depth and motion, 0.667>  PRESET=<2>
 #   tools/lab/neural-test pack FOLDER PICTURE                           all that a run on another machine needs; there: GPU=nvidia FOLDER/run [11] [12] [bridge] [input]
 # software and amd: a stand-in for NVIDIA's NGX core, to prove the test itself. nvidia: the driver's core and NVIDIA's own library, NR_LIBRARY, which is
 # never in this repository or in a package. It has to be allowed, takes the lab's GPU lock, and reads the kernel's log afterwards (tools/lab/gpu-guard).
 # bridge: the picture is Direct3D 11's and the network runs on Direct3D 12, as in Pharos, with the time of each way. input: one picture fed in several ways.
+# bridge-nofence: the same without the two fences between the Directs, for the software driver, which can't share them; no test of the fences or the times.
 # A refusal ends that Direct3D's run; it isn't got round.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -36,7 +37,7 @@ size=${SIZE:-1280x720}
 if [[ -z ${NEURAL_INNER:-} ]]; then
   mkdir -p "$work"
   # gamescope doesn't pass on the exit code: only the last lines count. Under Proton the program needs a display, though it shows nothing.
-  NEURAL_INNER=1 nice "$here/gpu-guard" gamescope --backend headless -W 640 -H 360 -- "$here/$(basename "$0")" "$@" 2>&1 | { grep --line-buffered -aE '^(==|DLSS|NGX|card|what|capab|create|the first|the picture|feed|eyes|picture|time|memory|release|evaluate|still|style|moving|  ngx\||REFUSED|FAILED|DONE|PASSED|  |gpu-guard)' || true; } | tee "$work/report.txt"
+  NEURAL_INNER=1 nice "$here/gpu-guard" gamescope --backend headless -W 640 -H 360 -- "$here/$(basename "$0")" "$@" 2>&1 | { grep --line-buffered -aE '^(==|NOTE|DLSS|NGX|card|what|capab|create|the first|the picture|feed|eyes|picture|time|memory|release|evaluate|still|style|moving|  ngx\||REFUSED|FAILED|DONE|PASSED|  |gpu-guard)' || true; } | tee "$work/report.txt"
   grep -qx PASSED "$work/report.txt" && grep -q '^gpu-guard: .*no fault' "$work/report.txt" || { echo "FAILED: the run didn't pass"; exit 1; }
   exit 0
 fi
@@ -80,7 +81,7 @@ if [[ $who == standin && $good == 1 ]]; then  # the test must also notice what g
   for step in start available create evaluate; do
     export NEURAL_REFUSES=$step
     if once "refuses-$step" "${1:-11}" > "$work/refuses-$step.txt"; then echo "FAILED: it didn't notice that '$step' was refused"; good=0
-    elif ! grep -q '^REFUSED at' "$work/refuses-$step.txt"; then echo "FAILED: '$step' ended in another way than refused"; good=0
+    elif grep -q '^FAILED' "$work/refuses-$step.txt" || ! grep -q '^REFUSED at' "$work/refuses-$step.txt"; then echo "FAILED: '$step' ended in another way than refused"; good=0
     else echo "== refused at '$step': $(grep -a '^REFUSED' "$work/refuses-$step.txt")"; fi
   done
   [[ $good == 0 || $GPU != software ]] || gpu_passed "$files/neural-test.exe"

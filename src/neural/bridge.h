@@ -40,6 +40,10 @@ class Bridge {
   bool start(ID3D11Device* d11, ID3D12Device* d12, HMODULE ngx_core);
   // With the immediate context. True if the picture was replaced. After the first refusal nothing is tried any more, and the picture stays as it is.
   bool run(ID3D11DeviceContext* ctx, const Frame11& f, const Look& look);
+#ifdef NEURAL_TEST
+  // Before start(): the processor waits for each queue, and the two fences between them are not used. For drivers that can't share fences; it says nothing about them.
+  void replace_fences() { fences_ = false; }
+#endif
   bool started() const { return queue_ != nullptr; }
   // The step that was refused, or null.
   const char* refused() const { return refused_; }
@@ -89,6 +93,10 @@ class Bridge {
   ComPtr<ID3D12GraphicsCommandList> list_;
   // One fence for each way: two queues never signal the same one (fg_d3d12.cpp says why).
   ComPtr<ID3D11Fence> in11_, out11_;
+#ifdef NEURAL_TEST
+  bool fences_ = true;
+  bool wait11();
+#endif
   ComPtr<ID3D12Fence> in12_, out12_;
   ComPtr<ID3D12QueryHeap> clocks_;
   ComPtr<ID3D12Resource> stamps_;
