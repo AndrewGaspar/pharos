@@ -1057,8 +1057,9 @@ rounding of the render size, outside that mode, so this change stays in whatever
   eyes would have shared the engine's own histories (found by reading; the design above didn't name it).
 
 **4. What nobody can tell from the code:** passes that work in pixels, not in angles, become up to twice as wide sideways. Bloom is the first suspect (its chain starts from the
-render size and blurs in pixels), then depth of field, reflections and shading from the screen, and the outline of Senu's targets. FSR 3.1 takes the view's shape from the render size
-(`ffx_fsr3upscaler.cpp`, `ffx_frameinterpolation.cpp`: aspect = render width / height), so its depth test sees half the angle sideways: its picture needs its own look.
+render size and blurs in pixels), then depth of field, reflections and shading from the screen, and the outline of Senu's targets. FSR 3.1's upscaler computes the view's
+shape from the render size, which is wrong here, but none of its passes reads the two numbers (static: `deviceToViewDepth[2]` and `tanHalfFOV` in FidelityFX SDK 1.1.4). Its disocclusion
+threshold follows the diagonal of the render size, as with any smaller size. FSR's Frame Generation does read them, and never runs in 3D (`fg_d3d12.cpp`). So FSR needs no change, only its look in the lab.
 
 **5. The lab check,** which also decides about `auto` as the default. Two launches at 3840x2160 `hsbs`, about 15 minutes together, in an instance that is down:
 
