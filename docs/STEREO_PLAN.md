@@ -1476,3 +1476,268 @@ Mirage is not part of this plan. It is close to Valhalla, so Bifrost's existing 
 - In Shadows: whether indirect arguments hold addresses, and which list interfaces are used. Resynced used `WriteBufferImmediate` (534 times) and
   mesh shaders, which Bifrost doesn't mirror, and mapped tiles before the captured frame.
 - How Shadows' protection reacts to a proxy and hooks on Direct3D objects. Resynced's accepted them (live, its runs r4 and r5).
+
+## Close-ups and long lenses: less 3D, by itself (Resynced, plan)
+
+*Not built.* In cutscenes the lens is up to four times longer than in play, and the distance between the eyes and the screen's distance stay as they are. *Measured,* dev.8, pixels of 1920 per eye:
+
+| | Lens (width of view) | Infinity | Subject |
+|---|---|---|---|
+| Play, on foot | 62 to 73 degrees | 21 to 26 (log) | |
+| Play, on the ship | up to 96 | 14 to 24 (log) | a stern lantern 9 m away: 11.5 |
+| Spyglass (camera 23 to 27 m up) | 66 | 24 (log) | |
+| Ship shot | 32 | 54.6 | lanterns 48.8, 38 m away; the rail in front -13.8, 3.2 m |
+| Close-up of a face | 23 | 77 (log) | eyes and nose **-208, 10.8 % of the width**, 1.1 m |
+| Longest lens of that evening | 19 | 94 (log) | |
+
+It is plain geometry, not a drawing fault. With `P` the projection's first number, `b` the distance between the eyes, `C` the screen's distance and `Z` a thing's: shift = `P b / 2 * (1/C - 1/Z)`, as a part of the width. The lens widths and distances are calculated from it.
+
+### The rule: only `b` changes, and only at a cut
+
+Option `stereo.max_crossed`, percent of the picture's width, 0 = off (then nothing below acts), default 3, live; the same name and meaning as in CONTROL (threshold, `src/features/stereo/comfort.h`).
+
+1. **Lens:** `b = b_set * min(1, 1.667 / P)`. In play nothing changes, and with it infinity never lies farther behind the screen than 26 pixels. On other shapes of screen the vertical number counts instead (2.96), or 32:9 would count as a short lens.
+2. **Near:** if the lens is longer than in play (`P` above 1.75), also `b <= 2 * limit / (P * (1/Zn - 1/C))`, with `Zn` the nearest large thing, if it is nearer than `C`.
+
+| Calculated, at 3 % | b | Infinity | Near |
+|---|---|---|---|
+| Close-up today | 65 mm | 77 | -208 |
+| only rule 1 | 22 mm | 26 | -70 |
+| **both rules** | 18 mm | 21 | **-58** |
+| Ship shot today | 65 mm | 55 | -14 |
+| **both rules** | 31 mm | 26 | rail -7 |
+
+- **`Zn`** as in CONTROL: 18 rows of 60 depths of the left eye, the value that 5 % of them are nearer than.
+- **A cut:** the game's own DLSS reset, or a lens that is 1.25 times longer or shorter than in the frame before. The camera's place alone isn't one: a slow frame looks the same.
+- **At a cut `follow()` does what it does today** for a changed distance: wait for the card, change `b`, begin the histories once. The game's reset has begun them already. After the wait the depth of the new shot's first frame is there, so `Zn` is known: **no guess and no memory of earlier shots is needed**, which CONTROL has because its depth comes two frames late.
+  If the card isn't idle in time, try again in the next two frames, then leave it until the next cut. If `b` differs by less than 5 %, do nothing.
+- **Within a shot `b` stays.** Each change costs that wait, because blocks are rewritten where they lie. So somebody who walks up to the camera can exceed the limit until the next cut.
+- **Back to play without a cut:** if the lens has been in play's range for half a second and `b` is still reduced, that counts as a cut too. Otherwise a cutscene that glides into play would leave play almost flat until the next cut.
+- **Play:** rule 2 doesn't act there. CONTROL allows 7.5 % in play; here that would need something nearer than about 0.6 m.
+- **Spyglass and aiming:** the spyglass has the lens of play (log and recording, nine uses; whether any of them was zoomed in isn't known), so it needs nothing of its own. A jump of the lens counts as a cut.
+- **The lens never jumps in play, it glides**, over about 8 of the game's frames (measured in the recording of 30 December, on leaving the spyglass and the aim: 0.27 s, scale 1.37). What looked like a jump in the log was a fault of ours, see "Flat while the lens changes".
+
+**Left out, on purpose:** moving the screen toward the subject. With 2 % both ways it would have put the close-up at -38 and 38 instead of -58 and 21, the same depth in all, and it changes the shift, which restarts the generator. Left out as well: easing, and the eight remembered shots. If the person finds the limit too weak or notices steps, easing is the next thing, and it needs a `b` that can change without the wait.
+
+### Flat while the lens changes (found 30 December, dev.8 to dev.10's first build)
+
+**Measured** in the recording and the log of the evening of 30 December. While the game changes its lens, the right eye isn't moved: coast and near mast both have the offset of infinity (-20.5 pixels of 1920), and the shift stays the old lens's.
+A few frames after the glide the near mast has -11 again. In ordinary play the scene's matrix was moved in 512 of 512 frames; on the ship in as few as 310 of 512. With the map open for 43 s it was moved in none.
+
+**Cause (from captures and code; no captured frame has a changing lens).** A block of `b0/space1` counts as the main view's if its own projection (byte 448) has the lens of the one at byte 640. The camera at 128 and the projection at 640 are
+the main camera's *of the frame before*: in frames with a moving camera the shadow views' blocks hold the main view's last position at 128, not the present one. So with another lens every main block is taken for another view's. The first frame after a cut is
+hit too (r29: 26 pixels for one frame, then 21). With the map open the world stands still, and 640 probably keeps the world's lens as long.
+
+**Cure:** compare the shape of the picture, own(0,0) / own(1,1), not the lens, and without a limit on how far the lenses differ. Captured shadow views are square, so they stay out. The lens in use is the block's own; the one at 640 belongs to what is moved for the frame before.
+**Tests:** the test's scene wrote the present lens at 640, so nothing could show it. It needs the last frame's there, a glide, and a lens at 640 that stays different.
+
+### Gulls with `solids` (r29, live, 30 December)
+
+Two runs of the benchmark at the same places, with the group on and off. Offsets are pixels of a 3840-wide eye; infinity is -46. **Off:** four gulls near the camera all at -46. **On:** five gulls at -25 to -33, which is 9 to 14 m, and
+three of a nearer flock at -8 to +5, which is 4 to 5 m. For the first five, spans of 0.7 to 1.1 m follow from that distance, in different poses of the wings. Eight pairs of both runs compared block by block have at most 0.002 % of the sure places beyond infinity.
+Some near gulls are softer in the right eye than in the left: two of eight with the group on, one of four with it off. The group isn't the cause; the game's motion blur, which was on, is the likely one (inferred).
+Cannonballs weren't in the picture.
+
+### The frame at the cut
+
+*Live,* the person's evening with dev.8: 56 times the history began with the old shift, and began again one or two frames later with the new one, at the same place. So **the first one or two pictures of each shot have the shift of the shot before**: 37 pixels instead of 94 in the worst case. `screen_shift()` uses the lens of the last submission when the list is recorded.
+With the rule most shots have 21 to 26 pixels, so this shrinks by itself. Showing the left eye's picture in both halves for these frames would hide the rest; that is a second step, if anybody sees it.
+
+### The generator begins anew too often
+
+`t.by != shift` in `anvil12_eyes_generate.cpp` starts the history again at every change of the shift, and that frame has no generated pictures (*static*). *Live,* same evening: 249 beginnings, about 11 a minute over 22 minutes; 95 of them had a new shift, came without another one just before, and so were probably caused by the shift alone, mostly on the ship. The changes there are steps of up to 15 pixels, not one pixel at a time. Whether the lens really jumps so, or `across`
+is sometimes read from another view, is to be checked. The cure covers both: add the change of the shift to the motion copies, each eye with its sign, and give `tell()` the shift of the frame before for `lens_before`.
+The log should say which of the six reasons began it.
+
+### Other games
+
+*Static:* Origins, Odyssey, Valhalla, Syndicate, Unity and Mirage use the set distances always; none looks at the lens or at what is near. Only the bow's sight moves the eyes. So they probably have the same fault in their cutscenes; that is unmeasured. Resynced first. Where `b` can change in every frame, `comfort.h` fits as it is.
+
+**With dev.8's DLL** nothing of this works by itself. By hand, live: `separation` 16 instead of 32.5 halves everything (calculated: face -102, ship 27, play 12), so it also flattens play.
+
+### Test
+
+Test program: a cut from lens 1.6 to 4.9 with a thing at 1.1 m: from the second frame on -58 and 21 pixels; the same cut to the ship's lens with nothing near: 26; a rope across the picture changes nothing; the card kept busy: no change later within the shot; option 0: the old picture to the bit. In the game: a cutscene with cuts, both of the person's shots if a save has them.
+
+## Torn geometry in the right eye only (Resynced, r29): probable cause and cure
+
+*Seen (live, r29, 30 December):* in the second flight a crate and two rope nets were coarse, torn pieces in the right eye, at the right place, for seconds,
+with `solids` on and off. In the first flight they were whole.
+
+*Counted since with `tools/lab/eyes-compare` and looked at:* 17 of the second flight's 22 pairs of the day scene show something torn: nets in eight places or
+more, the crate, a stall, a hut, a cart. Of the first flight's 39 pairs none of the places found is torn; in three the right eye lacks grass or plants, the known fault of
+the plants. The tool lists leaves right before the camera too, so its sheet has to be looked at.
+
+*How the game streams geometry in clusters (static, from the shaders; the copy captured in r11):* a table on the card has 20 bytes for each partition: its
+state in bits 29 to 31 of the first number, its priority at byte 8. `MPHStreamBuildLoadRequests` turns 2 into 3 (load requested) and 5 into 6 (unload
+requested), as long as there is room in a list, in the order in which the threads come. The CPU reads the list and corrects single records later
+(`Database_TableFlush`). `MPHCullClusters` takes a partition as present in the states 1 and 5 only.
+
+*Probable cause (concluded, not seen in the game):* the table has a copy for the right eye, with priorities of its own, but the CPU only gets the left eye's
+list. If only the right eye asks for an unload, the CPU keeps the data and corrects nothing, and the right eye lacks that partition until the left one's state
+changes too or 3D starts anew. The plants had a fault of the same kind.
+
+*Cure (plan):* that pass runs once for both eyes, and the right eye gets the table and the list from the left one, about 4.1 MB a frame. What only the right
+eye sees at its edge then has the left eye's priority. *Test:* count the records whose states differ between the eyes: above 0 in a flight without the cure,
+0 right after the copy with it. If it is 0 while something is torn, the explanation is wrong. Shadows has passes of the same names (static).
+
+*Seen again (live, r33, dev.10, 30 December; 23 pairs):* flight 1 has nothing torn. In flight 2 a bale of cloth is torn at 24 s, and from 32 to 35 s dark splinters hang over the hill and behind
+the houses, in the right eye only. They fade in within about 2 s, as a change to another level of detail does. After 3D went off and on again (44 to 48 s) four pairs show nothing torn, but no thing
+is in view both before and after. r29 has no such splinters at the same three places; there the hut's roof is torn. r29 had `solids` off there and r33 on, but r33's flight 1 had it on
+at the same place and is whole. So this is probably the same fault with other pieces, not a new one of dev.10; that isn't proved.
+
+## The right eye brighter than the left (Resynced): each eye sets its own exposure
+
+*Measured (`tools/lab/eyes-compare`, 101 pairs of r29 and r33):* in 97 the right eye is as bright as the left within 2 %. In four it is 6 to 8 % brighter in the picture's levels, about 15 % in linear light,
+sky and ground alike: r33 at 33, 34 and 35 s of flight 2 (dev.10), while the dark splinters are in view, and r29 frame 10480 of flight 1 (dev.9), where nothing is torn and a man passes right before the camera.
+It is over within a second there, and in r33 it is gone in the pairs after 3D went off and on. So it isn't new in dev.10.
+
+*Cause (static, from the shaders and r11's frame; that it is this in those four pairs is concluded):* `SceneLuminance` takes the mean of the logarithms of the lit picture, weighted towards the middle, and `CS_UpdateExposure`
+sets the exposure to 0.18 / that mean, gliding there from its last value, which it keeps in a buffer. Both run for each eye with the eye's own picture and buffer. The picture is taken before the fog, on a target cleared to 0, and what is black
+counts as 1e-10. A torn face without light in under 1 % of the picture would be enough for 15 %; so is something near and dark that covers more of the middle for one eye.
+
+*Cure (plan):* one exposure for both eyes, the left one's. `CS_UpdateExposure` runs once, and the right eye gets what it wrote: its buffers and a small texture (`u0`, `u1`, `u3` in space 5). `[eyes] share=` does this
+for buffers; the texture is new. `CS_UpdateLastExposure` and `CS_ClearExposure` write `u1` and `u2` and have to be looked at too. It is needed even when nothing is torn any more. *Test:* the test program with something black before one eye only, both eyes equally
+bright afterwards; in the game `eyes-compare` says no BRIGHTNESS in both flights.
+
+## Near things smeared in the right eye only (Resynced): probable cause and cure
+
+*Seen (saved pairs of r29, a screenshot of r25's flight with dev.6):* trunks, leaves and an awning very near to the camera are smeared in the right eye and
+sharp in the left, while the game's motion blur runs.
+
+*Measured (76 pairs of r29, 22,397 places of 96 pixels):* the offset against infinity decides. Up to 60 pixels of a picture 3840 wide (3.1 m and farther) at most 1 % of the places are
+clearly softer in one eye. At 60 to 80 pixels 27 % are in the right eye and 2 % in the left. Nearer than that only 22 places could be compared.
+
+*Not the motion vectors (measured, both eyes' motion textures of 8 frames of r29):* the right eye's differ from the left's by 0.05 pixels in the median at 10 to 25 m, and by 1.5 at 2.9 m, as the flight forward makes them.
+With the left eye's previous matrix it would be the whole offset, 43 pixels there.
+
+*Probable cause (static, from the shader):* `CalculateBlurParamsEaseInMotionBlur` weakens the blur of what moves only as the camera does. It takes a place from the depth
+with the main block's rows 83 to 86, which move for the right eye, and projects it with a matrix of its own, `b0/space5` (92 bytes), rows 0, 1 and 3, which no rule moves. If the motion differs from the texture's by more than a
+threshold (row 4), the blur gets its other strength. In the right eye the difference is the offset itself: 123 pixels at 1.5 m, 18 at 10 m. A threshold between them fits the
+measured step. The length of the smear follows the real motion, so nothing is smeared at rest.
+
+*Not known:* the block's values, and whether its matrix is the previous frame's camera. No capture holds them.
+
+*Cure (plan):* move that matrix (`c0` at row 0) with the camera it belongs to, probably the frame before's. *Test:* write the block down in the next start, and the same flight with the rule on and off;
+the places at 60 to 80 pixels have to be as sharp in both eyes. Until then the game's motion blur can be switched off. Shadows' shader of that name declares and reads the same rows of this block (static).
+
+## Lanterns "with light at the wrong depth" (Resynced): open
+
+The person says so of a ship's stern lanterns (dev.8, 4x). The recording has two such scenes: the own ship's lanterns from the camera behind, in rain and mist, and the other ship's in the cutscene. **No fault is measured in either.** The recording holds the monitor's woven picture; both eyes were taken apart from it (single pictures).
+
+- *Cutscene, still* (infinity 54.6): cap, glass and foot 48.8, the lit wood below 48.5, a man lit by it 48.7, the halo over the sea 48.6.
+- *Own ship, 14 pictures half a second apart* (infinity 21): glass 11.7 to 11.9 at the left lantern and 11.1 to 11.3 at the right one, caps within 0.4 of that. At 4x three of four pictures are generated, so generated ones are among these: **the generator doesn't make lanterns jump** there.
+- *The halo there* is centred on its lantern, seen as the mean of both eyes: 0.6 pixels off (median of four readings, which lie between -1.8 and 1.8). If the right eye's halo had the left eye's place in the fog, it would be 4.8 off. So **fog isn't the cause of the halo one sees**. Not excluded: a faint wide glow, or a fault that is equal and opposite in both eyes; the video keeps too little of soft dim things to compare the eyes there.
+- **The gap in the fog stays** (static and captured): `VolumetricFog_*` places its cells with the left eye's camera for both eyes. The rules are in the group `light`, which isn't shipped and has never run in the second-eye build. A group `fog` with only these two lines gets a start of its own, last in line, after the test program in software and on an AMD card.
+- **Likeliest now (inference):** in the cutscene the lanterns are bright, on a dark sea, and stand 49 pixels apart for the two eyes, twice what play ever has. A monitor without glasses lets a little of the other eye's picture through, and then a second, fainter lantern stands beside each one. "Close-ups and long lenses" brings the 49 down to 23.
+- **To do:** let the person look at a lantern again when the limit is there, and say which one it is: glass, glow, or light on wood and water.
+
+## Markers at their target's depth (Resynced): what draws them, and the plan
+
+*Not built.* The person sees it in play (dev.8): the quest markers float at the screen's distance. *Measured* in a picture of both eyes, 1920 pixels
+per eye: both markers of one target have 0.00 and 0.02 pixels between the eyes, the compass 0.00, the rock behind them 15.1, a fort 14.9, the sail in front 12.2.
+So the markers stand in front of ropes and sails that are nearer than their target.
+
+### How the interface is drawn
+
+- **One picture, one kind of draw** (*captured,* 15 frames of r5, r11, l1 and three pairs). After DLSS the interface goes into a picture of its own at the display's size, with
+  its own depth, and `ComposeUICompute` lays that over the scene. All of it is two to four `ExecuteIndirect` calls with one pipeline (`PhoenixVS`, `PhoenixPSSoftMasks`): 17 and
+  8 indexed draws in seven frames, 1 and 1 in six, and 2, 2, 11 and 106 in r11's frames 6 and 7 (7 is photo mode). A picture taken beside a frame with 17 and 8 shows no HUD at all (third pair), so the number of draws says nothing about what is seen.
+- **No camera, no distance** (*static,* the shader's code). A vertex has a flat place (x, y), a colour, a place in the texture and the number of its element. The place is multiplied
+  by rows 0, 1 and 3 of a small block (`b0/space3`, 148 bytes) that all draws of one call share. The main camera's block is bound, but the shader doesn't read it. So the game has worked out on the CPU
+  where a marker lies on the screen, and **neither the true distance nor a plane near the camera reaches the GPU.** Mirage (2.5 m) and Origins (2.3 m) have such a plane.
+- **What an element is** (*static*): the pixel shader takes five rows of a list (`t0/space3`, from the block's row 8.y + 5 × the element's number): texture, mask, effects. No distance either, as far as
+  the shader reads it.
+- **Where the vertices come from** (*captured*): a buffer on the card, 68 bytes a vertex (inferred from the sizes), 11 to 13 KB for each of the two calls in the world. When something in it changes, the game makes a new one and
+  fills it from memory that the CPU can read (seen in r11's frame 6 and once in the first pair).
+- **Not known:** which of the two calls holds the markers, whether their two matrices differ, and how one element differs from another in the list. No capture has a marker in view together with these buffers' contents.
+  Names, health bars, prompts and the pistol's reticle very probably go the same way (inferred: between DLSS and `ComposeUICompute` the third pair's frame has nothing else but passes over the scene: two with 4 vertices and four with 24,576).
+  The four small quads after it stay unidentified.
+
+### Design
+
+1. **Own vertices for each eye instead of a moved viewport.** Mirage has a draw for each icon; here one call holds many elements. But every vertex names its element, and the buffer is small. So the mod keeps
+   what the game copies into it, and gives each eye's list a buffer of its own, with the marker's vertices moved sideways. The calls themselves stay as they are. It needs no shader and no knowledge of the indirect
+   arguments, and fading works too, through the vertices' colour. Both eyes need it: the scene is moved in each by half the shift for the screen's distance, the interface isn't.
+   - A soft mask is asked at the flat place too, so a masked element would be cut a few pixels off. Whether markers have one, the recording must show.
+   - Only if the block's matrix is flat (no x or y in row w). Else that call stays as it is.
+2. **Which elements.** The game doesn't say, so by how they move: an element belongs to the world if it stays on a fixed place in the world while the camera turns, and not on the screen. The decision is kept for that kind of element
+   (texture and size) until something speaks against it. Two traps:
+   - *The compass:* its marks also move when the camera turns sideways, by another measure, and never up and down.
+   - *What moves by itself:* ships, people and their health bars don't stay in place. They need a wide limit, or their icon's texture.
+   
+   Before the first turn an unknown element stays flat, as today.
+3. **One depth for what belongs together.** Two markers of one target stand one above the other, with a distance or a name beside them. Elements of the world on one upright line and close together share the depth of the lowest. The
+   whole text goes with its icon, never a letter alone (docs/STEREO.md, "Predator Bow and tracked markers").
+4. **The depth** comes from the scene, as in Mirage: strips of DLSS's depth picture for each eye, read a few frames later, kept as a place in the world. Mirage's arithmetic for it (`fanous-markers`) should fit; the ray goes through the marker's place on the screen
+   instead of through its plane. Nearer counts at once, farther glides, and both eyes share one history. The sky counts as far away: a marker over it belongs to infinity, not to the screen.
+5. **At the edge of the screen** a marker stays flat, and the shift fades out towards it.
+6. **The reticle** lies in the middle and never moves, so the rule in 2 can't find it. It takes the depth at the centre while aiming; how aiming is recognised is open (the narrower field of view is a candidate).
+
+**When something hides the target: `stereo.markers`,** the shared option, live:
+
+| Value | The marker |
+|---|---|
+| `off` | at the screen's distance, as the game draws it |
+| `front` | at the target, but in front of what hides it (the rule of our other ports) |
+| `through` | stays at the target's own depth and fades while something hides it (the person's idea for CONTROL) |
+
+`through` needs the true distance, and the picture has only what is in front. For a target that stands still it can be found from two places of the camera, or remembered from when it was in view. Until then the marker behaves as with `front`. Ropes and masts are the
+common case here: they pass in front of a far target for moments. With `front` they would pull the marker to and fro, so for something this thin the farthest depth within a few pixels around the marker should count; that also is a test for both values.
+
+The game's own icon controllers would give the true place, as in Origins, but they are found in the executable. That comes last, and only outside protected code.
+
+**The option exists already** in `dist/options/catalogue.toml` as on/off (`1`, `0`). With three values, `1` has to go on meaning `front` and `0` `off`.
+
+### Icons over people's heads
+
+*Measured* in a second picture (dev.8; infinity at 24 pixels of 1920): both icons 0.0. What is behind an icon isn't its person:
+
+| | Person | Behind the icon | Icon's centre above the head |
+|---|---|---|---|
+| Man at a door | 7.2 px, 5.7 m | 11.2 px, 7.5 m | 0.26 m |
+| Vendor in a stall | 15.3 px, about 11 m | 16.6 px, about 13 m | 0.26 m |
+
+With the depth at the icon's own place it would land on the wall, and in the open on the hills. **The height above the head is nearly the same for both** (calculated from the picture), and that is the test: a depth found below the icon is the person's only if, at that
+depth, the head begins about 0.26 m under the icon's centre. These are two cases only; the range 0.1 to 0.45 m is a guess.
+
+1. Read an upright strip from the icon down, about 16 texels wide and a quarter of the picture high. **The left eye alone is enough**: it stands where the game's camera stands, so the icon's flat place is the right place in its depth picture before the shift.
+2. From the top down, look for the first *step* to something nearer than what lies behind the icon: at least 0.15 m high, 0.12 to 0.7 m wide, with the gap above it in the range. Ground that only comes nearer row by row has no step.
+3. Keep the distance as a place in the world, and the gap in metres with it. Later readings count if the gap still fits, so the person can walk.
+
+| Case | What happens |
+|---|---|
+| Head covered, or somebody walks in front | what covers it has another gap at its own depth, so it normally doesn't count: the held place stays, for 2 s at most, then `front` or `through` decides |
+| People behind one another | of several steps, the one whose gap is nearest to the held one, or to 0.26 m |
+| Something hangs between icon and head (a basket in the stall) | can be taken for the head. There it would be wrong by about one pixel |
+| Chest, thing on the ground | a step with a larger gap, up to 1.5 m, if there is no head |
+| Door, wall, no step at all | the depth at the icon's own place, as for other markers |
+
+Until the first reading arrives (two to four frames) the icon has the depth behind it. Whether the characters' places lie anywhere that the CPU can read hasn't been looked for; the strip needs none.
+
+### The map
+
+*Measured* (dev.8, a picture of the world map): land and water 24 pixels everywhere, which is infinity; icons, names, the ring and all menu elements 0. "Menus, map, loading, cutscenes" above expected it to be flat; it isn't, because its picture gets the same shift as the world's.
+Whether the right eye's camera really stands beside the left one there can't be told from this picture.
+
+**Decided by the person: the icons sit on the land; the region names may float above it.**
+
+- **With the land:** icons, the ship's and the player's marker, placed markers, the cursor's ring with its coordinates, **and the info box**. The box belongs to the ring and is pushed along with it; at the screen it would float in front of what it explains. If the text reads badly there, only the box goes back.
+- **At the screen:** tabs, Quest Log, compass rose, region and difficulty, zoom, button hints.
+- **Region names (plate, skull, name): on the land too in the first version.** They are free to float, and this is the simplest: names and icons then needn't be told apart. That matters because nothing shows yet that they can be: a skull is drawn like an icon. If somebody wants them higher later, the recording has to show a sure mark first (the plate's texture,
+  say), and the plate, skull and name get one depth together.
+- **Depth, first version: one shift for everything that belongs to the land**, the depth of the land at the picture's centre. The land has one shift everywhere at this zoom, so no icon needs a reading of its own and nothing can jitter or tear. Whether that still holds zoomed in is to be measured; if not, the land under the icon's lowest point.
+  Nothing here covers anything, so `front` and `through` are the same.
+- **Telling land from menu:** panning and zooming move the first kind, all in the same way, and not the second. The ring is the exception if it stays at the centre while the land moves; it and its box are then named by their elements. **At opening** nothing has moved yet, so the default is the other way round than in the world: *an element belongs to the
+  land unless it is known to stay*. The menu's elements should stand at the same places each time the map opens; they are learned once and remembered between runs, and a list for a first start can come with the mod. If the recording shows the two kinds in different calls or apart in the element list, that replaces the list.
+- **How the mod knows that the map is open** is open too: the camera's height, or the first call's elements.
+- **Relief: left out.** *Live* (log): the map's camera stands 5,800 to 10,200 m up. *Calculated* for 5,800 m: 65 mm gives a 100 m mountain far less than a thousandth of a pixel, and 5 pixels would need eyes 1.4 km apart: a toy landscape. A possible extra later. Origins and Odyssey have none added either: their maps use the same eye distance as the world (docs/STEREO.md).
+  The map's camera has a lens for 19 pixels, and the picture showed 24: the land was not moved at all, and the shift was still the world's ("Flat while the lens changes").
+
+### What is missing
+
+1. **At the dock** (dev.9, no new DLL): the two matrices (`look 3 148 0` for `PhoenixVS`), and pairs standing, turned sideways, turned up or down, after some steps, and with the marker at the screen's edge.
+2. **Then lab code:** for about 120 frames in a row, while the camera turns, tilts and walks: the main camera, each call's matrix, and for each element its corners, colour and five rows of the list. All of it can be read on the CPU when the game copies it, so no
+   copy on the card is needed. With that, rule 2 can be tried on the laptop, as Origins' rules are with `marker-look`.
+3. The same recording on the map: opening, panning, zooming, an icon under the ring; and one with icons over people, one of them in the open.
+4. A health bar, a name, a prompt and the reticle in such a recording. The benchmark in Havana very probably has none of them.
