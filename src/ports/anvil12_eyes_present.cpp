@@ -17,8 +17,8 @@ using Q = ID3D12CommandQueue;
 constexpr auto rest = D3D12_RESOURCE_STATE_PRESENT, from = D3D12_RESOURCE_STATE_COPY_SOURCE, to = D3D12_RESOURCE_STATE_COPY_DEST;
 // How much of the distance to its place the first generated picture gives up when it is early, so that a delay never stays (Bifrost's).
 constexpr double relax = .5;
-// A frame that takes longer than this isn't spread any further: 10 a second, which is what 4x leaves of a display with 40.
-constexpr int64_t longest = 100000;
+// A frame that takes longer than this isn't spread any further: what a display with 40 pictures a second leaves of them, and never less than 10 a second.
+int64_t longest(unsigned multiplier) { return std::max(100000, 25000 * int(multiplier)); }
 
 ComPtr<ID3D12Resource> buffer_of(IDXGISwapChain* chain, UINT index) {
   ComPtr<ID3D12Resource> r;
@@ -71,7 +71,7 @@ Presenter::Presenter(Q* game) : game_(game) {
     if (FAILED(real<&D::CreateCommandAllocator>(device_.Get(), D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s.allocator))) ||
         FAILED(real<&D::CreateCommandList>(device_.Get(), 0u, D3D12_COMMAND_LIST_TYPE_DIRECT, s.allocator.Get(), nullptr, IID_PPV_ARGS(&s.list))) || FAILED(real<&L::Close>(s.list.Get())))
       return;
-  constexpr UINT stamps = 64;
+  constexpr UINT stamps = stamp_slots * marks;
   const D3D12_QUERY_HEAP_DESC q{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, stamps, 0};
   const D3D12_HEAP_PROPERTIES where{D3D12_HEAP_TYPE_READBACK};
   D3D12_RESOURCE_DESC b{};
@@ -81,6 +81,13 @@ Presenter::Presenter(Q* game) : game_(game) {
   if (SUCCEEDED(game->GetTimestampFrequency(&hz)) && hz && SUCCEEDED(real<&D::CreateQueryHeap>(device_.Get(), &q, IID_PPV_ARGS(&stamps_))) &&
       SUCCEEDED(real<&D::CreateCommittedResource>(device_.Get(), &where, D3D12_HEAP_FLAG_NONE, &b, to, nullptr, IID_PPV_ARGS(&stamp_buffer_))) && SUCCEEDED(stamp_buffer_->Map(0, nullptr, &mapped)))
     stamp_values_ = static_cast<const UINT64*>(mapped), ticks_per_us_ = double(hz) / 1e6;
+  if (stamp_values_ && SUCCEEDED(real<&D::CreateCommandAllocator>(device_.Get(), D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&mark_memory_))))
+    for (int i = 0; i < stamp_slots; ++i) {
+      ComPtr<L> l;
+      if (FAILED(real<&D::CreateCommandList>(device_.Get(), 0u, D3D12_COMMAND_LIST_TYPE_DIRECT, mark_memory_.Get(), nullptr, IID_PPV_ARGS(&l)))) break;
+      stamp(l.Get(), i, Mark::game);
+      if (SUCCEEDED(real<&L::Close>(l.Get()))) mark_lists_[size_t(i)] = l;
+    }
   ok_ = true;
   thread_ = std::thread([this] { loop(); });
 }
@@ -99,7 +106,7 @@ Presenter::~Presenter() {
   if (SUCCEEDED(game_->Signal(drawn_.Get(), ++drawn_value_))) done &= reached(drawn_.Get(), drawn_value_, 2000);
   if (done) return;
   ACO_LOG("eyes: the present thread's memory stays, because the card isn't done with it");
-  new auto(std::move(buffers_)), new auto(std::move(swap_buffers_)), new auto(std::move(slots_)), new auto(std::move(stamp_buffer_)), new auto(std::move(stamps_)), new auto(std::move(own_));
+  new auto(std::move(buffers_)), new auto(std::move(swap_buffers_)), new auto(std::move(slots_)), new auto(std::move(stamp_buffer_)), new auto(std::move(stamps_)), new auto(std::move(mark_lists_)), new auto(std::move(mark_memory_)), new auto(std::move(own_));
 }
 
 HRESULT Presenter::get_buffer(UINT index, REFIID iid, void** out) {
@@ -214,10 +221,16 @@ bool Presenter::behind() {  // the next frame's first picture is done already
   const auto& next = jobs_.front();
   return next.fence->GetCompletedValue() >= (next.count ? next.ready[0] : next.real_ready);
 }
-int Presenter::stamp_slot() { return stamp_values_ ? next_stamp_++ % 32 : -1; }
-void Presenter::stamp(L* list, int slot, int which) {
+int Presenter::stamp_slot() { return stamp_values_ ? next_stamp_++ % stamp_slots : -1; }
+void Presenter::frame_begins(Q* queue) {
+  if (auto* l = mark_lists_[size_t(next_stamp_ % stamp_slots)].Get()) {
+    ID3D12CommandList* one[] = {l};
+    real<&Q::ExecuteCommandLists>(queue, 1u, one);
+  }
+}
+void Presenter::stamp(L* list, int slot, Mark which) {
   if (slot < 0) return;
-  const UINT i = UINT(slot * 2 + which);
+  const UINT i = UINT(slot * marks + which);
   real<&L::EndQuery>(list, stamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, i);
   real<&L::ResolveQueryData>(list, stamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, i, 1u, stamp_buffer_.Get(), UINT64(i) * 8);
 }
@@ -272,6 +285,17 @@ int64_t Presenter::show(const Job& job, ID3D12Resource* const (&halves)[2], D3D1
 }
 void Presenter::run(const Job& job, HANDLE event) {
   int64_t step = 0, before = 0;
+  const UINT64* card = job.stamp >= 0 ? stamp_values_ + job.stamp * marks : nullptr;
+  // With another number of pictures the game is given another time for a frame, from this one on: they are spread over that at once. Else the first ones after
+  // the change would come too fast or too slow, until the mean below has followed.
+  const bool other = multiplier_ && job.multiplier != multiplier_ && job.count;
+  if (other && interval_ > 0 && job.least) {
+    const bool held = least_ && interval_ < least_ + least_ / 20;  // the game was as fast as it may be: so it will be
+    interval_ = held ? job.least : std::max(interval_, job.least);
+  }
+  if (job.count) multiplier_ = job.multiplier, least_ = job.least;
+  // A frame of 100 ms has its pictures done later than that: then they are waited for.
+  const DWORD patience = DWORD(std::clamp<int64_t>(3 * interval_ / 1000, 100, 300));
   unsigned shown = 0;
   const auto hold = [&](int64_t now, int64_t until) {
     if (until <= now) return;
@@ -280,7 +304,7 @@ void Presenter::run(const Job& job, HANDLE event) {
   };
   for (unsigned k = 0; k < job.count; ++k) {
     if (!k && job.fence->GetCompletedValue() >= job.ready[0]) ++late_;
-    if (!reached(job.fence, job.ready[k], 100, event)) {
+    if (!reached(job.fence, job.ready[k], patience, event)) {
       dropped_ += job.count - k;
       break;
     }
@@ -290,15 +314,15 @@ void Presenter::run(const Job& job, HANDLE event) {
       int64_t produced = now;
       bool on_card = false;
       if (job.stamp >= 0)
-        if (const UINT64 a = stamp_values_[job.stamp * 2], b = stamp_values_[job.stamp * 2 + 1]; a && b >= a)
+        if (const UINT64 a = card[begun], b = card[first]; a && b >= a)
           produced = int64_t(double(a) / ticks_per_us_), on_card = true, generating_ += double(b - a) / ticks_per_us_, ++timed_;
-      if (job.continued && produced_ && on_card == on_card_ && job.frame == last_frame_ + 1) {
+      if (job.continued && produced_ && on_card == on_card_ && job.frame == last_frame_ + 1 && !other) {
         double took = std::max(double(produced - produced_), 1000.);
         if (interval_ > 0) took = std::min(took, 2.5 * double(interval_));
-        interval_ = interval_ > 0 ? int64_t(.9 * double(interval_) + .1 * took) : int64_t(std::min(took, double(longest)));
+        interval_ = interval_ > 0 ? int64_t(.9 * double(interval_) + .1 * took) : int64_t(std::min(took, double(longest(job.multiplier))));
       }
       produced_ = produced, on_card_ = on_card, last_frame_ = job.frame;
-      step = step_ = interval_ > 0 ? std::min(interval_, longest) / job.multiplier : 0;
+      step = step_ = interval_ > 0 ? std::min(interval_, longest(job.multiplier)) / job.multiplier : 0;
       if (step > 0 && last_real_) hold(now, last_real_ + step - int64_t(relax * double(last_real_ + step - now)));
     } else if (step > 0) {
       hold(now_us(), before + step);
@@ -308,7 +332,16 @@ void Presenter::run(const Job& job, HANDLE event) {
   }
   if (!job.count) produced_ = 0;  // the history began anew
   if (shown && step > 0) hold(now_us(), before + step);
-  reached(job.fence, job.real_ready, 100, event);
+  if (reached(job.fence, job.real_ready, patience, event) && card && job.count) {
+    const UINT64 g = card[game], a = card[begun], b = card[first], c = card[all];
+    if (b && c >= b) all_made_ += double(c - a) / ticks_per_us_;
+    // Marks of an earlier frame stay in their slots: only one that lies behind the last frame's end is this one's.
+    if (last_all_ && g >= last_all_ && g <= a && c >= b) {
+      const double busy = double(c - g) / ticks_per_us_;
+      busy_ = int64_t(busy), busy_sum_ += busy, ++busy_count_;
+    }
+    last_all_ = c;
+  }
   last_real_ = show(job, job.real, drawn_rest, job.real_ready, false);
   {
     std::lock_guard guard(record_);
@@ -321,11 +354,12 @@ void Presenter::report(int64_t now) {
   if (now - report_at_ < 5000000) return;
   const double seconds = double(now - report_at_) / 1e6, mean = gaps_ ? gap_sum_ / gaps_ : 0, spread = gaps_ ? std::sqrt(std::max(0., gap_squares_ / gaps_ - mean * mean)) : 0;
   ACO_LOG("eyes: generated frames: %.1f pictures a second, %.1f of them drawn; %.2f ms apart, sd %.2f, at most %.1f; a frame of the game's takes %.2f ms; the first picture for both eyes %.2f ms on the "
-          "card; late %u, caught up %u, left out %u; the game was held for %.2f ms a frame; %u frames without",
-          (drawn_count_ + made_count_) / seconds, drawn_count_ / seconds, mean, spread, gap_most_, double(interval_) / 1000, timed_ ? generating_ / timed_ / 1000 : 0., late_, caught_up_, dropped_,
+          "card, all of them %.2f, with the game's work %.2f; late %u, caught up %u, left out %u; the game was held for %.2f ms a frame; %u frames without",
+          (drawn_count_ + made_count_) / seconds, drawn_count_ / seconds, mean, spread, gap_most_, double(interval_) / 1000, timed_ ? generating_ / timed_ / 1000 : 0., timed_ ? all_made_ / timed_ / 1000 : 0.,
+          busy_count_ ? busy_sum_ / busy_count_ / 1000 : 0., late_, caught_up_, dropped_,
           double(held_.exchange(0)) / 1000 / std::max(1u, drawn_count_), plain_.exchange(0));
   report_at_ = now;
   drawn_count_ = made_count_ = late_ = caught_up_ = dropped_ = gaps_ = timed_ = 0;
-  gap_sum_ = gap_squares_ = gap_most_ = generating_ = 0;
+  gap_sum_ = gap_squares_ = gap_most_ = generating_ = all_made_ = busy_sum_ = 0, busy_count_ = 0;
 }
 }  // namespace anvil12::eyes

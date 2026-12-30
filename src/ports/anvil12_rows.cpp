@@ -23,8 +23,9 @@ namespace {
 std::deque<Rule> g_rules;
 std::vector<const Rule*> g_any, g_unnamed;  // for every pipeline, and for those whose shaders have no name
 std::unordered_map<std::string, std::vector<const Rule*>> g_by_digest, g_by_targets;
-std::unordered_set<std::string> g_known, g_blur, g_compose;
-std::unordered_map<std::string, std::vector<Slot>> g_simulates;
+std::unordered_set<std::string> g_known, g_blur, g_compose, g_interface;
+std::unordered_map<std::string, Once> g_once;
+std::unordered_map<std::string, std::vector<Slot>> g_same;
 
 // Numbers for the groups' names, in the order they are first heard of: a setting can name one before the list is read.
 std::mutex g_names_lock;
@@ -102,7 +103,8 @@ void read() {
       if (!(words >> list >> key)) continue;
       if (list == "motionblur") g_blur.insert(key);
       if (list == "compose") g_compose.insert(key);
-      if (std::string where; list == "particles" && words >> where) {
+      if (list == "interface") g_interface.insert(key);
+      if (std::string where; (list == "particles" || list == "plants" || list == "streaming" || list == "same") && words >> where) {
         std::vector<Slot> slots;
         for (const auto& s : split(where)) {
           Slot slot{};
@@ -114,7 +116,8 @@ void read() {
           slots.push_back(slot);
         }
         if (slots.empty()) ACO_LOG("shift: no list of what the shader %s writes: %s", key.c_str(), where.c_str());
-        else g_simulates[key] = slots;
+        else if (list == "same") g_same[key] = slots;
+        else g_once[key] = {slots, list == "plants" ? plants : list == "streaming" ? streaming : splashes};
       }
       continue;
     }
@@ -161,15 +164,25 @@ bool blurs(const std::vector<std::string>& digests) {
   load();
   return std::any_of(digests.begin(), digests.end(), [](const auto& d) { return g_blur.contains(d); });
 }
-std::vector<Slot> simulates(const std::vector<std::string>& digests) {
+Once once(const std::vector<std::string>& digests) {
   load();
   if (digests.size() != 1) return {};
-  auto i = g_simulates.find(digests[0]);
-  return i != g_simulates.end() ? i->second : std::vector<Slot>{};
+  auto i = g_once.find(digests[0]);
+  return i != g_once.end() ? i->second : Once{};
+}
+std::vector<Slot> same(const std::vector<std::string>& digests) {
+  load();
+  if (digests.size() != 1) return {};
+  auto i = g_same.find(digests[0]);
+  return i != g_same.end() ? i->second : std::vector<Slot>{};
 }
 bool composes(const std::vector<std::string>& digests) {
   load();
   return digests.size() == 1 && g_compose.contains(digests[0]);
+}
+bool draws_interface(const std::vector<std::string>& digests) {
+  load();
+  return std::any_of(digests.begin(), digests.end(), [](const auto& d) { return g_interface.contains(d); });
 }
 bool named(const std::vector<std::string>& digests) {
   load();
@@ -233,6 +246,11 @@ bool coordinates_only(const char* who, const float* before, float* block, const 
   for (const auto& moved : fields)
     for (UINT i = moved.at; i < moved.at + moved.vectors * 4u; ++i) {
       if (!memcmp(&block[i], &before[i], 4) || camera::plausible(before[i], block[i], distance)) continue;
+      // A view-projection is known by its other three rows. A shader that needs no depth may leave anything in the third, and that stays what it was.
+      if (moved.kind == camera::Kind::rows && moved.vectors == 4 && (i - moved.at) / 4 == 2) {
+        memcpy(block + moved.at + 8, before + moved.at + 8, 16);
+        continue;
+      }
       static std::atomic<unsigned> logged;
       if (logged++ < 32) {
         const auto* rule = mover(rules, fields, i & ~3u);

@@ -72,6 +72,8 @@ struct List {
   particles::Shared shared;
   std::vector<hud::Caught> huds;
   bool predicated{};
+  std::vector<interface_::Item> items;  // for the recording of the interface, with interface_keep=1 only
+  interface_::Bound bound;
   struct Allocator* from{};  // recorded with now; the record outlives both
 };
 struct Allocator {
@@ -124,7 +126,7 @@ void keep(List& l, const ComPtr<ID3D12Resource>& r) {
 // What passes of the simulation have written on the left list alone goes to the right eye's buffers, on both lists.
 void settle(List& l) {
   if (l.shared.pending.empty()) return;
-  keep(l, l.shared.room);
+  keep(l, l.shared.rooms[l.shared.kind].buffer);
   particles::settle(l.shared, l.left, l.right.Get());
 }
 void settle(const void* list) {
@@ -241,18 +243,21 @@ void WINAPI pipeline_set(L* self, ID3D12PipelineState* pipeline) {
   auto* l = list_of(self);
   if (l && !l->active) l = nullptr;
   if (l && !l->shared.pending.empty())
-    if (auto* p = pipeline_of(pipeline); !p || p->simulates.empty()) settle(*l);
+    if (auto* p = pipeline_of(pipeline); !p || p->once.writes.empty()) settle(*l);
   real<&L::SetPipelineState>(self, pipeline);
   if (!l) return;
   Fault fault;
   set_pipeline(*l, pipeline), real<&L::SetPipelineState>(l->right.Get(), pipeline);
 }
-// Whether this is a pass of the simulation that the right list leaves out. Asked before the left list gets it. Each pass is judged for itself: one that
+// Whether this is a pass, of the simulation, the plants or the streaming, that the right list leaves out. Asked before the left list gets it. Each pass is judged for itself: one that
 // can't be shared runs for both eyes, from what the ones before it have left.
 bool runs_once(List& l) {
   const auto& s = l.stage[1];
-  if (l.pipeline && !l.pipeline->simulates.empty() && particles::on()) {
-    if (l.type != D3D12_COMMAND_LIST_TYPE_DIRECT || l.predicated || !s.root) EYES_NOTE("a pass of the simulation on another kind of list, or under a condition: it runs for both eyes");
+  if (l.pipeline && !l.pipeline->same.empty() && s.root) particles::same_for_both(*l.pipeline, *s.root, s.values);
+  if (l.pipeline && l.pipeline->once.kind == rows::streaming && g_set.streaming_check && s.root) particles::look(*l.pipeline, *s.root, s.values);
+  if (l.pipeline && !l.pipeline->once.writes.empty() && particles::on(l.pipeline->once.kind)) {
+    if (l.shared.kind != l.pipeline->once.kind) settle(l);
+    if (l.type != D3D12_COMMAND_LIST_TYPE_DIRECT || l.predicated || !s.root) EYES_NOTE_OF(l.pipeline->once.kind, "a pass that could run once is on another kind of list, or under a condition: it runs for both eyes (%s)", l.pipeline->shaders.c_str());
     else if (particles::take(l.shared, *l.pipeline, *s.root, s.values)) return true;
   }
   settle(l);
@@ -324,7 +329,7 @@ UINT64 right_root_constants(List& l, bool compute, UINT index, UINT64 va) {
 bool writes_own(ID3D12Resource* to, ID3D12Resource* from) {
   if (twin_of(to)) return true;
   auto* r = res_of(to);
-  if (from && twin_of(from) && r && !r->cpu && !r->told.load(std::memory_order_relaxed) && !r->told.exchange(true)) {
+  if (from && twin_of(from) && r && !r->cpu && !res_of(from)->same && !r->told.load(std::memory_order_relaxed) && !r->told.exchange(true)) {
     static std::atomic<unsigned> logged;
     if (const unsigned n = logged++; n < 48)
       ACO_LOG("eyes: only the left eye's arrives: a copy from [%s] into a shared one [%s]", described(*res_of(from)).c_str(), described(*r).c_str());
@@ -335,6 +340,18 @@ bool writes_own(ID3D12Resource* to, ID3D12Resource* from) {
 ID3D12Resource* source(ID3D12Resource* r) {
   auto* t = twin_of(r);
   return t ? t : r;
+}
+void WINAPI execute_indirect(L* self, ID3D12CommandSignature* s, UINT max, ID3D12Resource* args, UINT64 a, ID3D12Resource* count, UINT64 c) {
+  auto* l = list_of(self);
+  const bool once = l && l->active && runs_once(*l);
+  real<&L::ExecuteIndirect>(self, s, max, args, a, count, c);
+  if (!l || !l->active || once) return;
+  Fault fault;
+  work(*l, false), work(*l, true);
+  if (interface_::records() && l->pipeline && l->pipeline->interface_) interface_::called(l->items, l->bound, l->pipeline, l->stage[0].root, l->stage[0].values, args, a, max, count, c, nullptr);
+  if (addresses_in(s)) EYES_NOTE("indirect arguments that carry addresses: the right eye gets the left one's");
+  const bool own = !(g_set.off & indirect);
+  real<&L::ExecuteIndirect>(l->right.Get(), s, max, own ? source(args) : args, a, own && count ? source(count) : count, c);
 }
 D3D12_TEXTURE_COPY_LOCATION at(const D3D12_TEXTURE_COPY_LOCATION& l) {
   auto x = l;
@@ -532,8 +549,9 @@ Allocator* allocator_of(A* allocator, D3D12_COMMAND_LIST_TYPE type) {
 void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
   Gate gate;
   l.active = false, l.open = true;
-  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.turns.clear(), l.lamps.clear(), l.huds.clear();
-  l.shared.pending.clear(), l.shared.seen.clear(), l.shared.room.Reset();
+  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.turns.clear(), l.lamps.clear(), l.huds.clear(), l.items.clear();
+  l.bound = {};
+  l.shared = {};
   l.gbuffer = l.rays = l.predicated = false;
   l.stage[0] = l.stage[1] = {}, l.heaps[0] = l.heaps[1] = nullptr;
   uses(l, l.pipeline = pipeline_of(l.object = pipeline));
@@ -634,6 +652,8 @@ void WINAPI copy_buffer(L* self, ID3D12Resource* to, UINT64 a, ID3D12Resource* f
   Fault fault;
   feeds(to, from);
   copied_into(self, to);
+  if (interface_::keeps())
+    if (auto* l = list_of(self)) interface_::copied(l->items, to, a, from, b, n);
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) {
     if (auto records = lamps::on() ? lamps::take(to, a, from, b, n) : nullptr) {
       real<&L::CopyBufferRegion>(l->right.Get(), source(to), a, records->buffer.Get(), 0ull, n);
@@ -664,6 +684,8 @@ void WINAPI copy_whole(L* self, ID3D12Resource* to, ID3D12Resource* from) {
   Fault fault;
   feeds(to, from);
   copied_into(self, to);
+  if (interface_::keeps())
+    if (auto* l = list_of(self)) interface_::copied(l->items, to, 0, from, 0, ~0ull);
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) real<&L::CopyResource>(l->right.Get(), source(to), source(from));
 }
 void WINAPI resolve_queries(L* self, ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT first, UINT count, ID3D12Resource* to, UINT64 offset) {
@@ -845,7 +867,8 @@ void touch(const Want& w) {
     shard_of(va).touched.push_back(&b);
   }
   if (!b.res) return;
-  b.wanted = UINT(std::min<UINT64>(std::max(b.wanted, size), b.res->va + b.res->size - va)) & ~15u;
+  // A block that is bound without a descriptor has the rule's size, which needn't be whole rows: its last one belongs to it all the same.
+  b.wanted = UINT(std::min<UINT64>((std::max(b.wanted, size) + 15) & ~15u, b.res->va + b.res->size - va)) & ~15u;
   b.main |= base == camera::layout.base && u.space == camera::layout.space;
   if (cares) b.last = u.pipeline, b.last_space = u.space;
   if (cares)
@@ -1026,7 +1049,7 @@ void write_block(Block& b) {
       // Matrices to clip space that can carry an object: a rule alone says where. Not where the search has found the camera's own.
       for (auto* r : on)
         for (const UINT row : r->clips) {
-          const camera::Field f{row * 4, camera::Kind::clip, 1, false};
+          const camera::Field f{row * 4, camera::Kind::clip, 1, r->clips.size() > 1 && row == r->clips.back()};  // of two, the second is the frame before's
           if ((row + 4) * 16 > b.size || std::any_of(fields.begin(), fields.end(), [&](const auto& o) { return f.at >= o.at && f.at < o.at + o.vectors * 4u; })) continue;
           const auto fit = camera::clip_at(data + f.at, g_camera);
           static std::atomic<UINT64> told[2];  // the groups that the log has said it of
@@ -1079,6 +1102,39 @@ struct Spent {
   UINT64 moved[64], refused, joined;  // blocks, by the bit of a group; joined: rows added to one that was submitted
   unsigned since, moved_since;  // moved_since: also the last change of what moves
 } g_spent;
+// Which views' blocks came in a frame. While the lens changes, the block names the one before beside its own; whether that is so in the game too is what `followed` tells.
+bool same_lens(double a, double b) { return std::abs(a - b) <= 1e-3 * std::abs(b); }
+struct Views {  // g_submitting
+  unsigned frame{}, frames{}, only_others{}, zooming{}, followed{}, two{};
+  bool any_main{}, any_other{}, said{};
+  camera::Main now, last;
+  void turn() {
+    if (frame == g_frame) return;
+    if (any_main || any_other) {
+      ++frames, only_others += !any_main;
+      if (any_main && std::abs(now.across - now.across_before) > 1e-4 * now.across) ++zooming, followed += last.known && std::abs(now.across_before - last.across) < 1e-4 * last.across;
+      if (any_main) last = now;
+    }
+    frame = g_frame, any_main = any_other = false;
+  }
+  void main(const camera::Main& m) {
+    turn();
+    if (!any_main) now = m, any_main = true;
+    else if (!same_lens(m.across, now.across)) {
+      ++two;
+      if (!std::exchange(said, true))
+        ACO_LOG("eyes: frame %u: two views of the picture's shape with different lenses: %.3f at %.1f %.1f %.1f and %.3f at %.1f %.1f %.1f. Said once", frame, now.across, now.eye[0], now.eye[1], now.eye[2],
+                m.across, m.eye[0], m.eye[1], m.eye[2]);
+    }
+  }
+  void other() { turn(), any_other = true; }
+  void report(unsigned all) {
+    turn();
+    ACO_LOG("eyes: the main camera: another lens than the frame before in %u of %u frames, in %u of them the last frame's; other views only in %u, two lenses %u times, no camera's block in %u of all %u frames", zooming, frames,
+            followed, only_others, two, all > frames ? all - frames : 0, all);
+    frames = only_others = zooming = followed = two = 0;
+  }
+} g_views;
 LONGLONG ticks() {
   LARGE_INTEGER t;
   QueryPerformanceCounter(&t);
@@ -1097,8 +1153,10 @@ void report() {
           double(s.reads[1].times) / frames, double(s.reads[1].bytes) / 1024 / frames, us(s.reads[1].time), double(s.reads[0].times) / frames, double(s.reads[0].bytes) / 1024 / frames, us(s.reads[0].time));
   ACO_LOG("eyes: per frame: %.1f submissions; the GPU copies %.0f KB in %.0f pieces, %.0f us to list them, while others read; %u times a rule came too late since the last line", double(s.submissions) / frames,
           double(s.copied.bytes) / 1024 / frames, double(s.copied.runs) / frames, us(s.copy), g_late.exchange(0));
+  g_views.report(frames);
   lamps::report(frames);
   particles::report(frames);
+  if (const unsigned n = left_shared()) ACO_LOG("eyes: %u buffers filled from the skinning stay shared", n);
   if (g_moving.moves.distance != 0) {
     std::string text;
     for (int i = 0; i < 64; ++i)
@@ -1244,12 +1302,25 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
   changed.clear();
   for (auto* b : read)
     if (b && b->changed) changed.push_back(b);
-  UINT first = ~0u;  // of the main view's blocks, the one that is read first
+  std::pair first{true, ~0u};  // of the main view's blocks, the one that is read first
+  bool others = false;
   for (auto* b : changed)
-    if (camera::Main seen; b->main && b->order < first && camera::read(b->left.data(), b->size / 4, seen) == camera::View::main) {
-      g_camera = seen, first = b->order;
+    if (camera::Main seen; b->main) {
+      if (const auto view = camera::read(b->left.data(), b->size / 4, seen); view != camera::View::main) {
+        others |= view == camera::View::other;
+        if (static bool said; seen.other_depth && !std::exchange(said, true))
+          ACO_LOG("eyes: frame %u: a view of the picture's shape isn't taken for the main one, for its depth: %g, %g. Said once", g_frame.load(), seen.deep, seen.near_by);
+        continue;
+      }
+      g_views.main(seen);
+      // One whose lens is the one beside it comes before one whose lens isn't, whatever is read first: the latter only counts where there is no other.
+      const std::pair rank{!same_lens(seen.across, seen.across_before), b->order};
+      if (rank >= first) continue;
+      g_camera = seen, first = rank;
       if (g_set.generate) generate::camera(b->left.data());
+      if (interface_::keeps()) interface_::camera(b->left.data(), b->size / 4);
     }
+  if (others) g_views.other();
   if (g_camera.known) g_across.store(float(g_camera.across), std::memory_order_relaxed);
   if (g_moving.moves.distance != 0 && !g_camera.known) EYES_NOTE("no block of the main camera seen yet: nothing is moved");
   const auto t2 = ticks();
@@ -1287,6 +1358,7 @@ std::mutex& order_of(Q* queue) {  // two queues may share one: nothing in there 
 void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
   if (t_alone) return real<&Q::ExecuteCommandLists>(queue, n, lists);
   Gate gate;
+  generate::begins(queue);
   const bool once = foreign(queue);
   // Without tracing=1 nothing that builds for ray tracing or traces may run for the right eye. It was recorded before it is sent, so this frame's
   // first such list is already known here, and from it on this frame is the left eye's alone; step() then ends 3D.
@@ -1305,6 +1377,9 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
     for (UINT i = 0; i < n; ++i)
       if (auto* l = g_lists.find(lists[i])) apply(*l, twice && l->active);
   }
+  if (interface_::keeps())
+    for (UINT i = 0; i < n; ++i)
+      if (auto* l = g_lists.find(lists[i])) interface_::submitted(l->items);
   if (g_set.stereo && !once) {
     UINT without = 0;
     for (UINT i = 0; i < n; ++i)
@@ -1373,6 +1448,10 @@ void sends_turn(L* left, const std::shared_ptr<std::atomic<bool>>& sent) {
   if (auto* l = list_of(left)) l->turns.push_back(sent);
 }
 unsigned moves_changed() { return g_moves_changed; }
+camera::Main main_camera() {
+  std::lock_guard guard(g_submitting);
+  return g_camera;
+}
 int screen_shift(UINT width) {
   const double metres = convergence();
   return metres > 0 ? int(std::lround(g_across * g_apart / metres * width / 4)) : 0;
@@ -1453,19 +1532,21 @@ void hook_list(L* list) {
 #define WORK(I, m, compute) ON(I, m, [](List& l, auto... a) { work(l, compute); real<&I::m>(right<I>(l), a...); })
   aco::hook_vtable(list, slot_of<&L::Close>(), reinterpret_cast<void*>(close));
   ON(L, ClearState, [](List& l, ID3D12PipelineState* p) {
-    l.stage[0] = l.stage[1] = {}, l.predicated = false, l.heaps[0] = l.heaps[1] = nullptr;
+    l.stage[0] = l.stage[1] = {}, l.predicated = false, l.heaps[0] = l.heaps[1] = nullptr, l.bound = {};
     set_pipeline(l, p);
     real<&L::ClearState>(l.right.Get(), p);
   });
   WORK(L, DrawInstanced, false);
-  WORK(L, DrawIndexedInstanced, false);
-  aco::hook_vtable(list, slot_of<&L::Dispatch>(), reinterpret_cast<void*>(dispatch));
-  ON(L, ExecuteIndirect, [](List& l, ID3D12CommandSignature* s, UINT max, ID3D12Resource* args, UINT64 a, ID3D12Resource* count, UINT64 c) {
-    work(l, false), work(l, true);
-    if (addresses_in(s)) EYES_NOTE("indirect arguments that carry addresses: the right eye gets the left one's");
-    const bool own = !(g_set.off & indirect);
-    real<&L::ExecuteIndirect>(l.right.Get(), s, max, own ? source(args) : args, a, own && count ? source(count) : count, c);
+  ON(L, DrawIndexedInstanced, [](List& l, UINT n, UINT instances, UINT first, INT base, UINT instance) {
+    work(l, false);
+    if (interface_::records() && l.pipeline && l.pipeline->interface_) {
+      const UINT direct[5] = {n, instances, first, UINT(base), instance};
+      interface_::called(l.items, l.bound, l.pipeline, l.stage[0].root, l.stage[0].values, nullptr, 0, 1, nullptr, 0, direct);
+    }
+    real<&L::DrawIndexedInstanced>(l.right.Get(), n, instances, first, base, instance);
   });
+  aco::hook_vtable(list, slot_of<&L::Dispatch>(), reinterpret_cast<void*>(dispatch));
+  aco::hook_vtable(list, slot_of<&L::ExecuteIndirect>(), reinterpret_cast<void*>(execute_indirect));
   aco::hook_vtable(list, slot_of<&L::CopyBufferRegion>(), reinterpret_cast<void*>(copy_buffer));
   aco::hook_vtable(list, slot_of<&L::CopyTextureRegion>(), reinterpret_cast<void*>(copy_texture));
   aco::hook_vtable(list, slot_of<&L::CopyResource>(), reinterpret_cast<void*>(copy_whole));
@@ -1477,8 +1558,14 @@ void hook_list(L* list) {
     if (writes_own(to, from)) real<&L::ResolveSubresource>(l.right.Get(), source(to), a, source(from), b, f);
   });
   SAME(L, IASetPrimitiveTopology);
-  SAME(L, RSSetViewports);
-  SAME(L, RSSetScissorRects);
+  ON(L, RSSetViewports, [](List& l, UINT n, const D3D12_VIEWPORT* v) {
+    if (interface_::keeps() && n) l.bound.viewport = *v;
+    real<&L::RSSetViewports>(l.right.Get(), n, v);
+  });
+  ON(L, RSSetScissorRects, [](List& l, UINT n, const D3D12_RECT* r) {
+    if (interface_::keeps() && n) l.bound.scissor = *r;
+    real<&L::RSSetScissorRects>(l.right.Get(), n, r);
+  });
   SAME(L, OMSetBlendFactor);
   SAME(L, OMSetStencilRef);
   aco::hook_vtable(list, slot_of<&L::SetPipelineState>(), reinterpret_cast<void*>(pipeline_set));
@@ -1517,11 +1604,13 @@ void hook_list(L* list) {
   ADDRESS(SetGraphicsRootUnorderedAccessView);
   ON(L, IASetIndexBuffer, [](List& l, const D3D12_INDEX_BUFFER_VIEW* v) {
     auto x = v ? *v : D3D12_INDEX_BUFFER_VIEW{};
+    if (interface_::keeps()) l.bound.indices = x;
     x.BufferLocation = right_va(x.BufferLocation);
     real<&L::IASetIndexBuffer>(l.right.Get(), v ? &x : nullptr);
   });
   ON(L, IASetVertexBuffers, [](List& l, UINT first, UINT n, const D3D12_VERTEX_BUFFER_VIEW* v) {
     D3D12_VERTEX_BUFFER_VIEW own[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
+    if (interface_::keeps() && !first && n) l.bound.vertices = v ? *v : D3D12_VERTEX_BUFFER_VIEW{};
     for (UINT i = 0; v && i < n && i < std::size(own); ++i) own[i] = v[i], own[i].BufferLocation = right_va(v[i].BufferLocation);
     real<&L::IASetVertexBuffers>(l.right.Get(), first, n, v ? own : nullptr);
   });
@@ -1537,6 +1626,11 @@ void hook_list(L* list) {
     D3D12_CPU_DESCRIPTOR_HANDLE each[8]{};  // `single`: one handle for a range of descriptors
     for (UINT i = 0; rt && i < std::min(n, 8u); ++i) each[i] = single ? D3D12_CPU_DESCRIPTOR_HANDLE{rt[0].ptr + i * g_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)} : rt[i];
     aim(l, n, each);
+    if (interface_::keeps()) {
+      const auto* seen = rt && n ? view_at(rt[0]) : nullptr;
+      l.bound.target = seen ? seen->res : nullptr;
+      l.bound.format = !seen ? DXGI_FORMAT_UNKNOWN : seen->described && seen->r.Format ? seen->r.Format : seen->res ? seen->res->desc.Format : DXGI_FORMAT_UNKNOWN;
+    }
     real<&L::OMSetRenderTargets>(l.right.Get(), n, rt ? own : nullptr, single, ds ? &depth : nullptr);
   });
   ON(L, ClearDepthStencilView, [](List& l, D3D12_CPU_DESCRIPTOR_HANDLE h, D3D12_CLEAR_FLAGS f, FLOAT z, UINT8 s, UINT n, const D3D12_RECT* r) {

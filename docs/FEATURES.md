@@ -119,7 +119,7 @@ table in every game, with about the same experience. This page is written by `sc
 | OpenXR headsets | lab | no | no | no | no | no | no | no |
 | 3D startup artwork | lab | lab | lab | no | no | no | no | no |
 
-- **Stereo 3D:** The game drawn for each eye, with depth and pop-out settings. The standard in every game is a second view that is really rendered, never one guessed from depth (the person's decision, 2026-12-27). Options: `stereo.mode`, `stereo.separation`, `stereo.convergence`, `stereo.swap`, `stereo.show`, `stereo.effects`, `startup.*`.
+- **Stereo 3D:** The game drawn for each eye, with depth and pop-out settings. The standard in every game is a second view that is really rendered, never one guessed from depth (the person's decision, 2026-12-27). Options: `stereo.mode`, `stereo.separation`, `stereo.convergence`, `stereo.max_crossed`, `stereo.swap`, `stereo.show`, `stereo.effects`, `startup.*`.
 - **Full or half width, and 3D streams:** Full resolution for each eye where the display takes it, chosen by itself in a 3D stream. Options: `stereo.output`, `stereo.eye_size`.
 - **3D with FSR:** 3D on cards without DLSS. Uses the options of: Stereo 3D, FSR 3.1 upscaling.
 - **Markers and crosshair at their target's depth:** In 3D, icons and the crosshair sit where the thing they point at is. Options: `stereo.markers`.
@@ -892,7 +892,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Sharp textures at low render scales | ? |  |  |
 | Fire and smoke at full detail | ? |  |  |
 | DLSS Frame Generation | lab | The mod's own works in 3D only, off by default. In 2D the game has its own, to 6x in its menu (r1); whether that generates frames under Proton isn't confirmed. | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26 |
-| 2× to 6× and an automatic multiplier | lab | In 3D the mod's page offers 2× to 4×; All three have run in the game (r27). The game's own menu offers 2× to 6× for 2D, fixed counts only (menus only, r1). | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26, r27 |
+| 2× to 6× and an automatic multiplier | lab | In 3D the mod's page offers 2× to 6× and Automatic, up to what the card reports. 2×, 3× and 4× have run in the game (r26, r27); 5×, 6× and Automatic only in the software test. The game's own menu offers 2× to 6× for 2D, fixed counts only (menus only, r1). | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26, r27 |
 | Automatic frame-rate cap with frame generation | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Rate-matched pacing with frame generation \| unknown" |
 | Evenly spaced generated frames | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Rate-matched pacing with frame generation \| unknown" |
 | FSR frame generation | on paper | Both are in its menu (r1), not applied. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "FSR / XeSS Frame Generation \| ships" |
@@ -904,7 +904,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | on paper | Names only; which sliders it shows is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`HDRExposure` are names in the executable" |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | **yes** | Shipped to rayblaster on 2026-12-29, off by default, and played from Steam on an Odyssey 3D (0.1.0-dev.8, 39 minutes, no driver error). Open faults from that session are in PORTS.md: plants missing in the right eye, icons, close-ups, flat moments while the lens changes. Birds have their depth since dev.9 (live, r29). The lab build draws both eyes at 0.065 m, each with its own DLSS, in photo mode and in the running game (live, RTX 5090, 2026-12-29): 62 pairs a second at 1080p, and at 3840x2160 half side by side 56 with DLSS Performance and 51 with Quality. The jagged edges are gone; rain and debris have depth. In the running game some white splashes are in one eye only: the cause is very probably found, and a cure is built, off by default and not run in the game ([eyes] share=splashes). Menus, three loads and Quit to Desktop work in 3D (r23), but for a moment of the loading screen Edward is half dark in the right eye. Not tested in 3D: map, cutscenes, the monitor itself, a long run. Refusing ray tracing and keeping the game's frame generation off are tested with stand-ins only. | [PORTS.md](PORTS.md) "first version a person has played"; [STEREO_PLAN.md](STEREO_PLAN.md) "What r20 to r22 showed", "What r23 showed", "What r24 showed"; r16, r19 to r27, r29 |
+| Stereo 3D | **yes** | Shipped to rayblaster on 2026-12-29, off by default, and played from Steam on an Odyssey 3D (0.1.0-dev.8, 39 minutes, no driver error). Open faults from that session are in PORTS.md: plants missing in the right eye, icons, close-ups, flat moments while the lens changes. Birds have their depth since dev.9 (live, r29). Objects torn to scraps in the right eye after a while (live, r25, r29, r33), and near things smeared there by the motion blur: for each the cause is probably found from the shaders and a cure built (dev.12: share=streaming, share=plants, the group blur), passed in software and on AMD, off by default and not run in the game. The lab build draws both eyes at 0.065 m, each with its own DLSS, in photo mode and in the running game (live, RTX 5090, 2026-12-29): 62 pairs a second at 1080p, and at 3840x2160 half side by side 56 with DLSS Performance and 51 with Quality. The jagged edges are gone; rain and debris have depth. In the running game some white splashes are in one eye only: the cause is very probably found, and a cure is built ([eyes] share=splashes), off by default; it ran in the game for 22 seconds (r26) with code that could mix up two hand-overs in one list, corrected in dev.12. Menus, three loads and Quit to Desktop work in 3D (r23), but for a moment of the loading screen Edward is half dark in the right eye. Not tested in 3D: map, cutscenes, the monitor itself, a long run. Refusing ray tracing and keeping the game's frame generation off are tested with stand-ins only. | [PORTS.md](PORTS.md) "first version a person has played"; [STEREO_PLAN.md](STEREO_PLAN.md) "What r20 to r22 showed", "What r23 showed", "What r24 showed"; r16, r19 to r27, r29, r33 |
 | Full or half width, and 3D streams | no |  |  |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no |  |  |
@@ -994,6 +994,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find out: Longer draw distance | Mirage | 4 | 1 | 7 | nobody |  |
 | Find out: Quality modes and render scale during play | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
 | Find out: Sharp textures at low render scales | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
+| Run 5×, 6× and the automatic multiplier in Resynced in 3D, at 165 Hz | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Shadows, Black Flag Resynced | 5 | 4 | 6 | nobody | a mod that loads in the game |
 | Frame generation in 3D in Resynced over the cutscene and the benchmark, with another window taking the focus, and the smudges beside the rigging against 2D | Black Flag Resynced | 4 | 2 | 6 | nobody |  |
 | Add: Settings in the Quiver panel | Mirage | 4 | 2 | 6 | nobody |  |
@@ -1024,7 +1025,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: The lab knows when the game is in the world | Mirage | 3 | 2 | 4 | nobody |  |
 | Add: The lab knows when the game is in the world | Shadows, Black Flag Resynced | 3 | 2 | 4 | nobody | a mod that loads in the game |
 | Give Mirage's textures the bias that DLSS needs below Native, and compare pictures | Mirage | 3 | 2 | 4 | nobody |  |
-| Add an automatic frame generation multiplier for 3D | Black Flag Resynced | 3 | 3 | 3 | nobody |  |
 | Add: 2× to 6× and an automatic multiplier | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |
 | Add: Cloth moves at the frame rate | Black Flag Resynced | 3 | 3 | 3 | nobody |  |
 | Add: Cloth moves at the frame rate | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |

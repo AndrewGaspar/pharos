@@ -11,6 +11,9 @@ import argparse, itertools, statistics, sys
 arguments = argparse.ArgumentParser()
 arguments.add_argument("run")
 arguments.add_argument("--multiplier", type=int, default=0, help="that many pictures for each drawn one, everywhere between --from and --until")
+arguments.add_argument("--between", type=int, nargs=2, help="so many pictures for each drawn one, at least and at most, and never none: a change mustn't cost the history")
+arguments.add_argument("--changes", type=int, nargs=2, help="how often that number changes, at least and at most")
+arguments.add_argument("--ends", type=int, nargs=2, help="between these at the end")
 arguments.add_argument("--from", type=int, default=60, dest="first")
 arguments.add_argument("--until", type=int, default=10**9)
 arguments.add_argument("--gaps", type=float, default=0, help="the largest standard deviation of the gaps, as a part of their mean")
@@ -29,7 +32,7 @@ o = arguments.parse_args()
 
 places = {}
 for n in range(16):
-    for count in range(1, 4):
+    for count in range(1, 6):
         for index in range(count + 1):
             part = index / (count + 1)
             a = [16 * ((n - 1 + s) % 16) for s in (0, 8, 4)]
@@ -93,6 +96,18 @@ elif o.multiplier:
         gap = f", {pictures[first][0] - pictures[first - 1][0]:.0f} ms after the picture before" if first else ""
         if gone and kinds == [k for k in want if k in kinds]: bad(f"frame {f}: {len(gone)} of its {o.multiplier} pictures missing{gap}")
         else: bad(f"frame {f} is shown as {kinds}, not as {want}")
+counts = []
+for f, group in itertools.groupby(part, key=lambda p: p[1]):
+    kinds = [p[2] for p in group]
+    if kinds[-1] == 0: counts.append((f, len(kinds)))  # the last frame can be cut off
+steps = [counts[0]] if counts else []
+steps += [b for a, b in itertools.pairwise(counts) if a[1] != b[1]]
+if o.between:
+    print("  " + ", ".join(f"{n}x from frame {f}" for f, n in steps))
+    for f, n in counts:
+        if not o.between[0] <= n <= o.between[1]: bad(f"frame {f} is shown {n}x")
+if o.changes and not o.changes[0] <= len(steps) - 1 <= o.changes[1]: bad(f"the number changes {len(steps) - 1} times, not {o.changes[0]} to {o.changes[1]} times")
+if o.ends and not (counts and o.ends[0] <= counts[-1][1] <= o.ends[1]): bad(f"at the end it is {counts[-1][1] if counts else 0}x")
 if o.pairs:
     flat = [p[1] for p in part if p[4][0][2] == p[4][1][2]]
     if flat: bad(f"{len(flat)} of {len(part)} pictures show the same eye in both halves, first in frame {flat[0]}")

@@ -21,7 +21,7 @@ void wait_until(int64_t us);
 
 class Presenter {
  public:
-  static constexpr unsigned most = 3;  // generated pictures between two drawn ones
+  static constexpr unsigned most = 5;  // generated pictures between two drawn ones
   // The state that drawn halves are in while nobody writes them. Our queue copies from them as they are: the game's can still read them meanwhile.
   static constexpr auto drawn_rest = D3D12_RESOURCE_STATES(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE);
   // What one of the game's frames shows: its generated pictures in order, then the drawn one. Each as two halves side by side.
@@ -31,6 +31,7 @@ class Presenter {
     UINT64 ready[most]{}, real_ready{};
     ID3D12Resource *made[most][2]{}, *real[2]{};
     unsigned count{}, multiplier{1};
+    int64_t least{};  // microseconds that the game is given for a frame, so that all its pictures fit the display; 0: it isn't held back
     int set{}, stamp{-1};
     UINT64 frame{};
     bool continued{};  // pictures were generated for the frame before, too
@@ -54,8 +55,13 @@ class Presenter {
   bool settle();                                // nothing left to show, and our queue is done. False after 2 s: then nothing may be released
   bool release_buffers();                       // before ResizeBuffers. False after 10 s: nothing was released
   HRESULT status() { return status_.exchange(S_OK); }
-  int stamp_slot();  // times on the card around the first generated picture
-  void stamp(ID3D12GraphicsCommandList* list, int slot, int which);
+  // Times on the card, a slot for each of the game's frames.
+  enum Mark { begun, first, all, game, marks };  // the generator begins, has made the first picture, has made all; and before them, the game's first list
+  int stamp_slot();
+  void stamp(ID3D12GraphicsCommandList* list, int slot, Mark which);
+  // Before the game's next list on its queue: from there to `all` is what the card has to do for a frame. With nothing else on that queue in between.
+  void frame_begins(ID3D12CommandQueue* queue);
+  double busy() { return double(busy_.exchange(0)); }  // that time of the newest frame, microseconds; 0: none since the last call
   void held(int64_t us) { held_ += us; }  // how long the game was kept waiting, for the report
 
  private:
@@ -78,7 +84,7 @@ class Presenter {
   Microsoft::WRL::ComPtr<ID3D12CommandQueue> game_, own_;
   Microsoft::WRL::ComPtr<ID3D12Fence> shown_, drawn_;  // on our queue; on the game's
   bool ok_{};
-  std::array<Slot, 16> slots_;
+  std::array<Slot, 3 * (most + 1)> slots_;
   size_t slot_{};
   UINT64 shown_value_{}, drawn_value_{};
   std::mutex record_;  // slots, and what goes to our queue
@@ -89,7 +95,11 @@ class Presenter {
   Microsoft::WRL::ComPtr<ID3D12QueryHeap> stamps_;
   Microsoft::WRL::ComPtr<ID3D12Resource> stamp_buffer_;
   const UINT64* stamp_values_{};
-  int next_stamp_{};
+  std::atomic<int> next_stamp_{};
+  static constexpr int stamp_slots = 32;
+  Microsoft::WRL::ComPtr<ID3D12CommandAllocator> mark_memory_;
+  std::array<Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList>, stamp_slots> mark_lists_;  // recorded once. More than 32 frames are never on their way
+  std::atomic<int64_t> busy_{};
   double ticks_per_us_{};
 
   std::mutex jobs_lock_;
@@ -99,11 +109,14 @@ class Presenter {
   std::thread thread_;
   std::atomic<HRESULT> status_{S_OK};
   // The present thread's; the game's writes them only when no job is left.
-  int64_t interval_{}, produced_{}, last_real_{}, last_call_{}, step_{}, report_at_{};
+  int64_t interval_{}, produced_{}, last_real_{}, last_call_{}, step_{}, report_at_{}, least_{};
+  UINT64 last_all_{};  // the card's time
+  unsigned multiplier_{};
   bool on_card_{};
   UINT64 last_frame_{};
   unsigned drawn_count_{}, made_count_{}, late_{}, caught_up_{}, dropped_{}, gaps_{}, timed_{};
-  double gap_sum_{}, gap_squares_{}, gap_most_{}, generating_{};
+  double gap_sum_{}, gap_squares_{}, gap_most_{}, generating_{}, all_made_{}, busy_sum_{};
+  unsigned busy_count_{};
   std::atomic<unsigned> plain_{};
   std::atomic<int64_t> held_{};
 };

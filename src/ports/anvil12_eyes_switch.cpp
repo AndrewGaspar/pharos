@@ -13,6 +13,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <utility>
 
 #include "core/kept.h"
@@ -52,7 +53,7 @@ struct Wish {
   std::atomic<int> readers{99}, batch{16};
   std::atomic<bool> tails{};
   Show show{};
-  unsigned compare{}, save{}, record{}, after = 300;
+  unsigned compare{}, save{}, record{}, interface_{}, interface_frames = 120, after = 300;
   std::atomic<double> convergence{};
   double spare_video = 1, spare_system = 6;  // GiB that must stay free
 };
@@ -317,7 +318,7 @@ struct Reader {
 auto& g_readers = aco::kept<std::array<Reader, 4>>();
 auto& g_shower = aco::kept<Worker>();
 auto &g_spare = aco::kept<ComPtr<ID3D12Resource>>(), &g_shown = aco::kept<ComPtr<ID3D12Resource>>();
-unsigned g_saved{}, g_recorded{}, g_moved_at{};
+unsigned g_saved{}, g_recorded{}, g_interface{}, g_moved_at{};
 bool g_kept_odd{};  // a pair at distance 0 with pixels that differ clearly
 
 struct Colour {
@@ -550,6 +551,7 @@ ComPtr<ID3D12Resource> picture(IDXGISwapChain* chain) {
   return left;
 }
 void pictures(IDXGISwapChain* chain, Q* queue) {
+  particles::drift(queue);
   for (auto& r : g_readers)
     if (r.waiting && r.worker.done()) look(r);
   const bool keep = g_wish.save != g_saved;
@@ -725,12 +727,18 @@ unsigned g_again_at{};
 void follow() {
   auto want = published();
   const auto now = moving();
-  if (want == now || g_frame < g_again_at) return;
+  std::optional<ClosedGate> gate;
+  bool idle{};
+  want.distance = comfort::limited(want.distance, g_set.submit, [&] {
+    gate.emplace();
+    return idle = all_idle(100);
+  });
+  if (want == now || (g_frame < g_again_at && !idle)) return;
   if (g_set.fault == Settings::torn && want.distance != now.distance) want.groups = now.groups;
   g_moved_at = g_frame;
   if (!g_set.submit) return move_by(want);
-  ClosedGate gate;
-  if (g_set.fault != Settings::early && !all_idle(100)) return void(g_again_at = g_frame + 16);
+  if (!gate) gate.emplace();
+  if (g_set.fault != Settings::early && !idle && !all_idle(100)) return void(g_again_at = g_frame + 16);
   move_by(want);
 }
 thread_local int t_presenting{};
@@ -857,26 +865,32 @@ void read_settings(bool first) {
   const auto mode = option(L"mode"), wanted = text(L"stereo");
   g_wish.stereo = !wanted.empty() ? atoi(wanted.c_str()) != 0 : mode == "sbs" || (mode == "auto" && output::told_3d());
   g_wish.compare = unsigned(atoi(text(L"compare").c_str())), g_wish.save = unsigned(atoi(text(L"save").c_str())), g_wish.record = unsigned(atoi(text(L"record").c_str()));
+  g_wish.interface_ = unsigned(atoi(text(L"interface").c_str())), g_wish.interface_frames = unsigned(std::max(1, atoi(text(L"interface_frames", L"120").c_str())));
   g_wish.readers = std::clamp(atoi(text(L"readers", L"99").c_str()), 0, 99);
   g_wish.batch = std::clamp(atoi(text(L"batch", L"16").c_str()), 1, 1024);
   g_wish.tails = atoi(text(L"tails").c_str()) != 0;
-  particles::turn(text(L"share"));
+  particles::turn(text(L"share")), g_set.streaming_check = unsigned(std::max(0, atoi(text(L"streaming_check").c_str())));
   g_wish.after = unsigned(atoi(text(L"after", L"300").c_str()));
   g_wish.spare_video = atof(text(L"spare_video", L"1").c_str()), g_wish.spare_system = atof(text(L"spare_system", L"6").c_str());
   const auto either = [&](const wchar_t* key, const wchar_t* fallback = L"") {
     const auto own = text(key);
     return own.empty() ? option(key, fallback) : own;
   };
+  comfort::want(atof(either(L"max_crossed").c_str()));
   g_wish.convergence = std::max(0., atof(either(L"convergence").c_str()));
   const auto how = either(L"show", mode.empty() ? L"left" : L"sbs");
   g_wish.show = how == "right" ? right_eye : how == "middles" ? middles : how == "sbs" || how == "diff" ? side_by_side : left_eye;
   output::g_difference = how == "diff", output::g_swap = atoi(either(L"swap").c_str()) != 0, output::g_pointer = either(L"cursor", L"depth") == "depth";
-  const auto generation = [&](const wchar_t* key, const wchar_t* own) {  // [fg] too has the shared names; in [eyes] they are `generate`, `multiplier`, `hz`
+  const auto generated = [&](const wchar_t* key, const wchar_t* own) {  // [fg] too has the shared names; in [eyes] they are `generate`, `multiplier`, `hz`
     const auto here = text(own);
-    return unsigned(atoi((here.empty() ? find(frames, key, L"0") : here).c_str()));
+    return here.empty() ? find(frames, key, L"0") : here;
   };
-  const generate::Wish wish{generation(L"enabled", L"generate") != 0, generation(L"multiplier", L"multiplier"), generation(L"target_hz", L"hz"), generation(L"hudless", L"hudless") != 0,
-                            (text(L"hud").empty() ? find(frames, L"hud", L"") : text(L"hud")) == "nearer"};
+  const auto generation = [&](const wchar_t* key, const wchar_t* own) { return unsigned(std::max(0, atoi(generated(key, own).c_str()))); };
+  generate::Wish wish;
+  wish.on = generation(L"enabled", L"generate") != 0, wish.multiplier = generation(L"multiplier", L"multiplier"), wish.automatic = generated(L"multiplier", L"multiplier") == "auto";
+  wish.low = generation(L"count_min", L"count_min"), wish.high = generation(L"count_max", L"count_max");
+  if (!wish.high) wish.high = 6;
+  wish.hz = generation(L"target_hz", L"hz"), wish.hudless = generation(L"hudless", L"hudless") != 0, wish.nearer = generated(L"hud", L"hud") == "nearer";
   generate::want(wish);
   const auto groups = text(L"groups");
   // `separation` is each eye's millimetres from the middle, `distance` the metres between the eyes. The left eye stays where the game's camera is.
@@ -908,8 +922,9 @@ void read_settings(bool first) {
                                                       {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
-    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : fault == "quads" ? Settings::quads : fault == "once" ? Settings::once : Settings::none;
-    g_saved = g_wish.save, g_recorded = g_wish.record;
+    g_set.fault = fault == "delay" ? Settings::delay : fault == "narrow" ? Settings::narrow : fault == "full" ? Settings::full : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : fault == "quads" ? Settings::quads : fault == "once" ? Settings::once : Settings::none;
+    g_saved = g_wish.save, g_recorded = g_wish.record, g_interface = g_wish.interface_;
+    interface_::start(atoi(text(L"interface_keep").c_str()) != 0);
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
     if (g_from_start) g_set.copies = g_set.stereo = g_set.submit = true, g_phase = Phase::on;
   }
@@ -1004,6 +1019,15 @@ void before_present(IDXGISwapChain* chain) {
   else if (g_phase != Phase::on || !g_set.submit) {
     if (g_wish.stereo && !g_refused) output::look(chain);
     else output::rest(g_wish.stereo ? g_refused->flat : kOff);
+  }
+  if (interface_::keeps()) {
+    DXGI_SWAP_CHAIN_DESC d{};
+    chain->GetDesc(&d);
+    interface_::frame(d.BufferDesc.Width, d.BufferDesc.Height);
+    if (g_interface != g_wish.interface_) {
+      if (g_phase == Phase::on) g_interface = g_wish.interface_, interface_::ask(g_wish.interface_, g_wish.interface_frames);
+      else EYES_NOTE("the interface is written down as soon as 3D is on");
+    }
   }
   follow();  // after the pictures, which were drawn with the old distance
   record::frame(queue);

@@ -15,6 +15,7 @@
 
 #include "core/log.h"
 #include "ports/anvil12_eyes_hook.h"
+#include "ports/anvil12_eyes_present.h"
 #include "ports/anvil12_streamline_types.h"
 
 namespace anvil12::eyes::framegen {
@@ -68,6 +69,20 @@ int set_reflex(const Reflex* asked) {
   return g_set_reflex(&mine);
 }
 
+// Where Reflex waits, the longer time between frames included.
+using Sleep_ = int(const void* frame);
+Sleep_* g_sleep{};
+std::atomic<int64_t> g_slept{}, g_slept_at{};
+int reflex_sleep(const void* frame) {
+  const int64_t start = now_us();
+  const int result = g_sleep(frame);
+  const int64_t end = now_us();
+  g_slept += end - start, g_slept_at = end;
+  static std::once_flag once;
+  std::call_once(once, [] { ACO_LOG("eyes: the game waits for Reflex through us"); });
+  return result;
+}
+
 int set_options(const sl::Viewport* view, const Options* asked) {
   const auto* known = asked && asked->base.type == options_id && asked->base.version >= 1 ? asked : nullptr;
   const bool wants = known && known->mode;
@@ -91,6 +106,8 @@ int find(uint32_t feature, const char* name, void** out) {
   }
   if (!result && g_set.generate && feature == reflex && name && out && *out && !strcmp(name, "slReflexSetOptions") && *out != reinterpret_cast<void*>(set_reflex))
     g_set_reflex = reinterpret_cast<SetReflex*>(*out), *out = reinterpret_cast<void*>(set_reflex);
+  if (!result && g_set.generate && feature == reflex && name && out && *out && !strcmp(name, "slReflexSleep") && *out != reinterpret_cast<void*>(reflex_sleep))
+    g_sleep = reinterpret_cast<Sleep_*>(*out), *out = reinterpret_cast<void*>(reflex_sleep);
   return result;
 }
 void attach(HMODULE streamline) {
@@ -124,6 +141,8 @@ Wish wish() {
   const unsigned mode = g_mode, count = g_count;
   return {mode != 0, std::clamp(count, 1u, 5u) + 1, mode > 1};
 }
+bool sleep_known() { return g_slept_at && now_us() - g_slept_at < 1000000; }
+int64_t slept() { return g_slept.exchange(0); }
 bool kept_off() { return g_followed && !g_unknown; }
 // The one that asks for the queue itself: the first on the stack after us, Direct3D, and Streamline, through which all of the game's calls go too. A
 // generator further down only has the game's own code running under it, and the game's queue must not be taken for its.

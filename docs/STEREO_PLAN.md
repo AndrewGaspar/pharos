@@ -945,6 +945,89 @@ DLSS's parameters can still name a texture that the game has released. Such name
 - **Edward's hair is lit more brightly,** by lantern light in photo mode and by daylight in the running game (*measured:* 16, 13, 9 against 11, 11, 8 of 255). It grows with the distance and is there with `main` alone. The cause: the hair asks its shadow maps from the moved camera with matrices of the unmoved one (static; ANVIL12_VIEW.md, "Hair too bright"). The cure is built: `hairlight` ("Third build"). It ran without harm in r21, but the hair was already equal in that light, so the cure isn't shown. No rule of the group `hair` reaches it.
 - **White splashes** in the running game, above. At 0.5 m missing pieces of the cloth on the rail (r18, not seen at 0.065 m).
 
+### Missing plants in the right eye
+
+**Seen by the person** (*live, dev.8, 30 December 2026, 0.065 m*): much of the ground's grass and some ferns are missing in the right eye. What is there has the right depth; trees, shrubs and flowers are whole. At that point the right eye had got fresh copies of everything 3.5 minutes before, with a cutscene and a newly loaded place since.
+
+**Probable cause** (*static, from the shaders; not seen running*):
+
+- `ProcessScatteringOutput` lays plants out in clusters. Each cluster takes a slot of a large table from a list of free ones on the card, in the order in which the threads come. It writes the slot's number, the count and the bounds to a buffer that the CPU seems to read back (inferred). `InstanceStorageDeallocate` puts slots back by numbers from the CPU.
+- Both passes run once for each eye, but the CPU only sees the left eye's numbers. If the threads come in another order in the right eye, the game draws cluster A by its number and finds cluster B there: with A's count and bounds. Slots given back by the wrong number come on top.
+- So it can already go wrong with the first clusters after a fresh copy; it needs no slow drift.
+
+**The cure:** `[eyes] share=plants`. Both passes run once, on the left list, and the right eye's buffers get what the left ones hold after them, as with the splashes. The table has 209,780,736 bytes, and which part a pass writes is only known on the card, so all of it is copied. The log says in how many frames that happens and how long it takes on the card. Copying the whole table doesn't mix up the eyes: `MPHAddGPUIRInstances`, which also writes there in every eye, puts each instance back in its own place (static).
+Tests: `eyes-test`, the cases `plants-*`, where the eye's place decides the order. Not run in the game yet.
+
+**The same pattern elsewhere** (static, all compute shaders in the bank that take a number from a counter on the card): no other free list whose numbers go back through the CPU was found. Two suspects for another reason, a state of their own that lives on from frame to frame in each eye. Nobody has reported either:
+
+| | What | What a pair of pictures would show |
+|---|---|---|
+| Rain | `SimulateRainDrops`, `SpawnRainSplashes`, `InitializeRainDrops`: new drops take random numbers from a counter on the card, so the order of the threads decides which drop gets which. The drops' pass runs in nearly every captured frame. In r19 near streaks were shifted as they should be, so they agree at least for a while | after some minutes of rain: single near streaks, or splashes on the deck, that one eye has and the other doesn't. Good: the same ones in both, near ones further apart |
+| Foam on water | `WaterVolumetricFoam_Generate`, `…_Simulate`: particles that live on, with places taken by a counter | clumps of foam or spray at the bow and at breaking waves that only one eye has, or of another shape |
+
+### Three more cures in the same build (30 December 2026)
+
+*Built, not run in the game.* What the software runs have shown is said at each.
+
+- **Finished figures in new buffers no longer make the right eye start again** (rule `watch same`, the skinning's shaders). *Live,* the person's evening with dev.8: the right eye started again 15 times in 39 minutes, each time
+  about 0.3 s flat; 12 times because the finished skinning of a figure was copied into a buffer made for it. *Static:* in all captures only the skinning writes the buffer that it comes from, and it reads no camera, so both eyes'
+  figures are the same. Such a buffer now stays shared, as long as it is filled in one frame only. Filled again in a later frame it gets its copy as before, and the right eye starts again once.
+- **Another shift of the pictures alone no longer begins the generators' history anew.** The shift is the screen's distance in pixels, and it follows the lens. Motion now has the change added, for each eye with its sign, and the
+  matrix to the frame before knows that frame's shift. The history still begins anew if a frame was left out, if DLSS begins anew, if the distance or the groups change, if the eyes change sides, and with the HUD's way.
+  The log says which: `the history begins (...)`.
+- **`[stereo] max_crossed`**, percent of the picture's width, 0 = off: the rule of "Close-ups and long lenses". The depth is looked at in every frame, 18 rows of 60 places of the left eye's; it is used only at a cut, after the card
+  is idle, and only looks at the new shot whose lists were sent count. If the lens glides back into play without a cut, the distance comes back in one step after half a second. *Not tested:* a card that isn't idle in time.
+  *Known limit:* a zoom into a close-up without a cut, slower than 1.25 times a frame, changes nothing until the next cut.
+- *Tested in software,* each with dev.8's DLL too, where it fails: plants (at most 8 pixels differ, instead of 5,803), a figure in a new buffer (no new start), a screen that comes nearer (the history goes on, no generated picture is missing),
+  a cut to a long lens with and without something near (13.1, 21.9 and 18.0 mm apart, as calculated), a cut that only the lens tells, the next frame's DLSS recorded early, a glide back into play. The picture of a camera that stands there anyway is the measure.
+
+### While the lens changes, and on the map (30 December 2026)
+
+*Measured in the evening's recording and log (dev.8):* while the game zooms, on leaving the spyglass for instance, and while the map is open, the right eye wasn't moved at all: the whole picture lay at infinity. On the ship that was up to
+1,346 of 7,680 frames, map and menus among them.
+
+*Cause:* the main camera's block was recognised by its lens, byte 448 against byte 640. Byte 640 belongs with what the block says of the frame before (*captured:* in shadow views' blocks 128, 384 and 640 are the main camera's, with this frame's
+jitter), so its lens is probably that frame's. *No captured frame has a changing lens;* that the map keeps the world's lens there is concluded from the log.
+
+*Cure:* the shape of the picture and the direction in which depth is written decide, not the lens; of two such views in one submission the one with an unchanged lens counts. What belongs to the frame before moves by that frame's lens. *Tested in software:* a lens that glides for 120 frames, a thing with matrices for both frames, and a
+constant other lens at byte 640: at most 8 pixels differ from a camera beside the left one, with dev.8 and the first dev.10 up to 148,592. *Other views stay out:* `tools/probe/anvil12_camera_test.cpp` with made-up views, and with all
+3,008 blocks of the captured frames, where the old rule and this one agree on each. *Not known:* reflections, menus and the map were never captured. The log says how often the lens differs, whether it was the last frame's, and if a frame has two.
+
+### Torn nets in the right eye (30 December 2026)
+
+*Seen in the lab (r29, dev.9; one object in r25, dev.6):* in the right eye alone single things are drawn much coarser, with gaps: a crate, nets on a wall, a barrel's hoops. They stay so for the whole flight, while others of their kind beside them are whole.
+
+*Probable cause, found twice independently, from the shaders and captures only:* the game loads its fine geometry (MPH) in pieces. A table on the card, 4,096,032 bytes with 20 for each piece, says in bits 29 to 31 what is there. One pass a frame,
+`MPHStreamBuildLoadRequests`, marks wanted pieces as requested and pieces of little use as to be unloaded, and writes a list that the CPU reads. Each eye had a table and decided by its own camera, but the CPU only ever gets the left eye's list. A piece
+that only the right eye marks as to be unloaded stays loaded, nobody takes the mark back, and `MPHCullClusters` counts it as missing. Pieces are only unloaded when the memory for them is full, which fits that it came after a second load. *Not seen in the game:* the two tables apart.
+
+*Cure:* `[eyes] share=streaming`, off by default: that pass runs once, and the right eye gets the whole table every frame, 4 MB. Pieces that only the right eye sees at its edge get the left eye's priority. `[eyes] streaming_check=N`, for the lab, logs every N
+frames how many pieces differ between the tables and how many are there for one eye only. With the cure off that has to rise above 0 in a flight, or the explanation is wrong. With it on it may still be above 0 without refuting anything: it is
+measured between two frames, and a later pass can write the same bits for each eye. The line also gives how many of the left eye's pieces are in each state; 6, to be unloaded, only comes up once the game's memory for them is full. *Not run in the game.*
+
+### More than one hand-over in a command list (30 December 2026)
+
+*Found by reading, dev.7 to dev.11:* what runs once goes to the right eye through one buffer on the card, and each time from its beginning. The right list only runs when the left one is through, so if a list handed over twice, the right eye found the second
+contents both times: wrong bytes where the buffers differ. In all captured frames the listed splash passes stand together, and r26 logged one copy a frame; for plants there is no capture. *Cure:* each hand-over takes the place behind the last one, each
+kind has a buffer of its own, and if it can't grow the pass runs for both eyes, with a line in the log. `share=` isn't to be used with dev.7 to dev.11. In the test program (software driver, 30 December) dev.10's DLLs fail all the new
+cases, with up to 58,336 wrong pixels: two hand-overs of the same buffers in one list, two of different ones, a buffer that has to grow in between, no room, and lists that are submitted in another order than they were recorded in. With the cure at most 8 pixels differ, by 1 of 255.
+
+### Near things smeared in the right eye by the motion blur (30 December 2026)
+
+In flights of 29 and 30 December palm leaves and an awning less than about 3 m away are smeared sideways in the right eye alone, with motion blur on (seen in the pictures of both eyes). The motion
+vectors aren't it: both eyes' motion textures of 8 recorded frames agree (measured). `CalculateBlurParams*` takes a place from the depth with rows 83 to 86 of the main block, which move, asks a matrix
+in its own block (space 5, rows 0, 1 and 3) where that was, and changes the blur's strength where the answer is further from the motion texture than a threshold (static, from the shader). That matrix
+didn't move, so in the right eye the answer is wrong by the whole offset, which only near things have enough of. The rule `blur` moves it. Whether it is the last frame's camera or this one's isn't known
+from a capture; the search by value tells them apart. **Not shipped on and not seen in the game**: the group has to be named in `[eyes] groups=`. In the test program a pass of the same kind differs from
+that of a camera beside the left one in up to 684 pixels without the group, and with it in at most 8, by 1 of 255 (software driver, 30 December).
+
+### The interface, written down for some frames (30 December 2026)
+
+*Built and tested in software, not run in the game.* For the rule that puts markers at their target's depth: `[eyes] interface_keep=1` at the start, then `interface=N` with a new number N at any time while 3D is on. For `interface_frames` frames (120)
+each call of the interface's shader (`watch interface`) is written to `interface-N/frames.jsonl` beside the log: its block, vertices, indices, list of elements and masks, textures by number and size, the target, and the main camera of that frame.
+Each distinct content is a file in `buffers/`; a gigabyte is the most. `tools/lab/eyes-interface` reads it. It reads only what the CPU has written, so what the card itself writes into such a buffer is called unknown.
+Off by default, and it changes nothing in the picture. *The folder holds pieces of the game: it stays out of the repository.*
+
 ### Steps to get there
 
 | | What | Known | Needs a run or capture | Passes if | Risk |
@@ -1059,7 +1142,16 @@ The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, 
 - **Dynamic resolution** (*static*): each change of the size that DLSS draws at makes the generators anew, after waiting for the card. One change of the quality level is fine; many in a row would interrupt generation again and again. Leave it off.
 
 - **What happens.** Our own Direct3D queue owns the swapchain, and the game draws into buffers of ours. Both eyes are packed into them as before. Then each half goes to its eye's DLSS-G feature, with a history for each, and a thread of ours shows the generated pairs and the drawn one at even steps. A pair is shown whole or not at all.
-- **Multiplier.** From the game's own menu (2x to 4x), also when it changes on the way. "Automatic" counts as the number that the game sends with it. 5x and 6x become 4x. `multiplier=2` to `4` in `[fg]` goes before the menu, for the lab.
+- **Multiplier.** 2x to 6x, and no more than NVIDIA's library reports for the card (an RTX 5090: 6x). `multiplier=` in `[fg]` sets it, live: a number, or `auto`; Quiver's page writes that. With `0` the game's own menu decides, where "Automatic" counts as the number that the game sends with it.
+  - *Changes cost nothing on the way down.* The two generators are made for the largest number that was asked for, with `auto` for its upper limit, and take any smaller one from frame to frame with their history (*measured in Origins* with the same library, 310.9.16; in Resynced not yet seen). Going above what they were made for makes them anew, once: one drawn picture then stands alone. If a library refuses a smaller number, they are made anew for each, and the log says so.
+  - *Memory* (calculated): 33 MB for each generated picture between two at 3840x2160 and each of two sets, so 332 MB at 6x and with `auto`, 66 MB at 2x. What NVIDIA's own part takes at 5x and 6x isn't known.
+  - *Time on the card* (calculated from 1.8 ms for a pair, below): about 7 ms for each drawn frame at 5x and 9 ms at 6x. So the game draws fewer frames the more are generated.
+- **`multiplier=auto`** (`anvil12_eyes_auto.h`; *never run in the game*). It picks the smallest number with which the pictures reach the display's rate, or `target_hz`, between `count_min` and `count_max` (2 and 6). With 165 Hz that is 5x for 30 to 37 drawn frames a second, 4x for 37 to 49, 3x at 60.
+  - *The rule is Origins'* (FRAME_GENERATION.md, `count=auto`): up when the game is more than 10 % short of target / multiplier for two seconds; down when it could do 15 % more than a lower number needs, for three; a way down that is taken back within 6 s stays closed for 10 s, then 20, 40, 60.
+  - *Three things differ,* because Resynced draws 30 to 40 frames a second in 3D. Both ways go straight to the number that fits: from 2x to 5x one by one would take 8 s, and a menu after a slow load would stay at 27 frames a second for as long. A slow start of a cutscene, up to a second, changes nothing; of two slow seconds the better one counts (*tested* with made-up games, `tools/lab/auto-test`). Origins ignores seconds below 60 % of the cap as hitches; here that would hold the game at 2x for good, so a second counts by its usual frames instead, and only below 12 a second it counts as loading. And the limit is 6x, not 4x.
+  - *What the game could do* can't be seen from its frame rate while it is held back. Its own time is the time between two presents without the waits, ours and Reflex's (the mod stands in front of `slReflexSleep`). But Reflex also waits when the card is the slower one. So the card's time counts too, from the first list after a present to the last generated picture, by its clock; the longer of the two decides. That needs a game that presents from the thread that fills the queue, as Resynced does with its own generator off. Otherwise only the first is known: then it comes down by one at a time, and what was in vain becomes rare.
+  - If the game doesn't wait for Reflex through the mod, Reflex isn't given the longer time either, and our own wait does it: else nobody would know how long was waited. The log says which: "the game waits for Reflex through us".
+  - *Pacing over a change.* The present thread spreads a frame's pictures over the time that the game will take from now on, not over the mean of the last ones, so the distance between pictures stays that of the display.
 - **Rate.** The game is held so that all pictures fit the display's rate (`target_hz` sets another). The waiting belongs before the game reads the player's input, so the time goes as `frameLimitUs` into the game's own call of `slReflexSetOptions`, and only ever makes it longer. Our wait at the end of a frame stands behind it. *Not known:* whether the game makes that call in each frame. If it calls only when a setting changes, our own wait does the work, and with it comes more delay. The log says how often it calls and what it asks for.
 - **HUD, as it comes: the generator gets the finished picture, HUD and pointer included.** The HUD has no motion of its own in what DLSS gets. Over a moving scene its edges can therefore wobble or leave a shadow in generated pictures; standing still it can't.
 - **HUD apart: `[fg] hudless=1`, off by default, never run in the game** (`anvil12_eyes_hud.cpp`; the shared option `fg.hudless` elsewhere). The generator gets the picture without the HUD, and we put the HUD over what it makes.

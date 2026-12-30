@@ -303,7 +303,7 @@ expected to be the same in both, and the code uses one layout. The values were s
 | 64, 128 | view to world: this frame's, the previous one's |
 | 192 | the same relative to the main camera: no translation for the main view |
 | 256, 320, 384 | world to view, its rotation, the previous rotation |
-| 448, 640 | projection: this view's own, the main view's |
+| 448, 640 | projection: this view's own, the main view's. The latter probably with the lens of the frame before (STEREO_PLAN.md, "While the lens changes") |
 | 512 to 639, 704 to 1471 | read by most passes, content not logged by the first probe: very probably the products and positions |
 
 ## The hang, and which rows may move

@@ -36,6 +36,7 @@ struct Settings {
   unsigned report = 512;      // frames from one line about the constants to the next
   int helpers = 5;            // threads that help with a submission's constants
   UINT64 cached{};            // upload memory in blocks of this size is made readable for the CPU: see cached_memory()
+  std::atomic<unsigned> streaming_check{};  // every so many frames the log says how far the eyes' tables of loaded geometry are apart; 0: never. For the lab
   std::atomic<bool> copies{};  // everything has its copy. Else the hooks only keep records
   std::atomic<bool> stereo{};  // second lists are recorded; needs the copies
   std::atomic<bool> submit{};  // and submitted
@@ -46,8 +47,8 @@ struct Settings {
   // rest: what the GPU is to copy of the constants stays as it was; nolist: its list can't be made, so the CPU has to copy; seldom: that in 16 frames of 32. old: lists
   // without a second one never end; rays: ray tracing that begins doesn't stop the right eye's lists.
   // still: what NVIDIA's held-off generator does with the finished picture isn't repeated for the right eye; once: until that was noticed.
-  // quads: what the game draws after its HUD's pass isn't noticed.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads } fault{};
+  // quads: what the game draws after its HUD's pass isn't noticed. narrow: the room for what runs once has to grow within a list; full: and may not.
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads, narrow, full } fault{};
 };
 extern Settings g_set;
 
@@ -130,6 +131,8 @@ struct Res {
   // Or it is filled from something that is, often after it was read in the same list (Resynced's R301 and R303, in every
   // frame): the right eye would already see the new content.
   std::atomic<bool> fed{};
+  std::atomic<bool> same{};        // passes that give both eyes the same write it ("watch same")
+  std::atomic<unsigned> filled{};  // from such a one, not `fed`: the first frame, plus 1
   bool written{};              // and `right` is the right eye's own. Else `right` holds only its constants
   bool upload{}, cpu{};        // the CPU writes it; the CPU reads it
   bool cached{};               // `upload`, and the CPU can read it quickly: made so by us
@@ -202,7 +205,11 @@ struct Pipeline {
   bool blurs{};          // the game's motion blur
   bool rays{};           // asks for rays: Resynced has no ray tracing pipelines, only such compute shaders
   bool composes{};       // puts the HUD over the finished scene
-  std::vector<rows::Slot> simulates;  // where it writes, if it is a pass of the particles' simulation that both eyes may share
+  rows::Once once;       // where it writes, if it is a pass that both eyes may share
+  std::vector<rows::Slot> same;  // where it writes, if that is the same for both eyes in any case
+  bool interface_{};     // draws the HUD's elements; for these alone the two below are filled
+  std::string layout;    // of its vertices, for the recording
+  UINT element = ~0u;    // the element's number in a vertex of the first buffer: bytes from the start
 };
 struct Queries {
   ID3D12QueryHeap* left{};
@@ -218,6 +225,13 @@ void note(std::atomic<unsigned>& count, const char* fmt, ...) __attribute__((for
     static std::atomic<unsigned> count_;        \
     if (!count_.load(std::memory_order_relaxed)) /* only read after the first time: threads would fight over it */ \
       ::anvil12::eyes::note(count_, __VA_ARGS__); \
+  }())
+// The same once for each kind of what runs once for both eyes: a word about the splashes must not hide the one about the streaming.
+#define EYES_NOTE_OF(kind, ...)                              \
+  ([&] {                                                     \
+    static std::atomic<unsigned> counts_[rows::kinds];       \
+    if (!counts_[kind].load(std::memory_order_relaxed))      \
+      ::anvil12::eyes::note(counts_[kind], __VA_ARGS__);     \
   }())
 
 void hook_device(ID3D12Device* device);
@@ -248,6 +262,7 @@ void created_list(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* alloc
 HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear);
 // A copy, or a query's result (no `from`), goes into this resource. Told whether 3D is on or not.
 void feeds(ID3D12Resource* to, ID3D12Resource* from);
+unsigned left_shared();  // buffers filled from what is the same for both eyes, since the last call
 extern std::atomic<unsigned> g_fed;  // buffers found this way
 bool make_copies();  // of everything there is, with the gate closed; false: something couldn't be made
 void drop_copies();
@@ -270,6 +285,42 @@ bool blocks_now();                // this submission's constants are of the fram
 void block(UINT64 va, const char* what, const Pipeline* pipeline, UINT space, const float* left, const float* right, UINT bytes);
 }  // namespace record
 
+// The interface's vertices, elements and camera for some frames, anvil12_eyes_interface.cpp ([eyes] interface=)
+namespace interface_ {
+struct Bound {  // on a list
+  D3D12_VERTEX_BUFFER_VIEW vertices{};
+  D3D12_INDEX_BUFFER_VIEW indices{};
+  D3D12_VIEWPORT viewport{};
+  D3D12_RECT scissor{};
+  Res* target{};
+  DXGI_FORMAT format{};
+};
+struct Call : Bound {  // of one of its shaders, as it was recorded
+  const Pipeline* pipeline{};
+  Descriptors *heap{}, *list_heap{}, *textures_heap{};
+  UINT64 at{}, list_at{}, textures_at{};  // b0/space3 (without a heap: its address), t0/space3 and t0/space30
+  Res *args{}, *count{};                   // without args: `direct`
+  UINT64 args_at{}, count_at{};
+  UINT draws{}, direct[5]{};
+};
+struct Item {  // a copy into a buffer for vertices, or a call
+  Res* to;
+  UINT64 at;
+  Res* from;
+  UINT64 first, bytes;
+  std::shared_ptr<Call> call;
+};
+void start(bool on);  // [eyes] interface_keep, once
+bool keeps();         // cheap, like records()
+bool records();
+void ask(unsigned name, unsigned frames);
+void copied(std::vector<Item>& items, ID3D12Resource* to, UINT64 at, ID3D12Resource* from, UINT64 first, UINT64 bytes);
+void called(std::vector<Item>& items, const Bound& bound, const Pipeline* pipeline, const Root* root, const std::vector<UINT64>& tables, ID3D12Resource* args, UINT64 args_at, UINT draws, ID3D12Resource* count, UINT64 count_at, const UINT* direct);
+void submitted(const std::vector<Item>& items);
+void camera(const float* block, UINT count);
+void frame(UINT width, UINT height);
+}  // namespace interface_
+
 // What NVIDIA's library records on a list, and the objects it makes meanwhile, is its own: nothing of it is repeated or gets a copy.
 extern thread_local int t_alone;
 class Alone {
@@ -283,6 +334,7 @@ class Alone {
 ID3D12GraphicsCommandList* second_of(ID3D12GraphicsCommandList* list);  // nullptr: none, or the right eye's lists aren't submitted now
 void sends(ID3D12GraphicsCommandList* list, const std::shared_ptr<std::atomic<bool>>& sent);  // set when its second list is submitted
 void sends_turn(ID3D12GraphicsCommandList* list, const std::shared_ptr<std::atomic<bool>>& sent);  // when it is, with its second one or without
+camera::Main main_camera();   // of the last submission
 unsigned moves_changed();      // how often distance or groups have changed
 int screen_shift(UINT width);  // pixels, for each eye
 
@@ -338,7 +390,7 @@ void report(double frames);
 void forget();  // with the GPU idle
 }  // namespace lamps
 
-// One simulation of particles for both eyes ([eyes] share=splashes), anvil12_eyes_particles.cpp. All but turn() and check() belong to one list, and to
+// Passes that run once for both eyes: a simulation of particles ([eyes] share=splashes), the layout of plants (share=plants), what the game loads of its fine geometry (share=streaming). anvil12_eyes_particles.cpp. All but turn() and check() belong to one list, and to
 // the thread that records it.
 namespace particles {
 struct Range {
@@ -350,16 +402,26 @@ struct Shared {  // by one list since its Reset
     const Descriptors* heap;
     UINT64 at;
     Range range;
+    rows::Kind kind;
   };
+  struct Room {  // where the left list leaves its results for the right one
+    ComPtr<ID3D12Resource> buffer;
+    UINT64 used{};  // by this list, from the beginning: each settle() gets a place of its own behind the last one's
+    UINT64 all{};   // of this kind by this list, in every room that it has had
+  };
+  rows::Kind kind{};             // what `pending` is of: only one at a time
   std::vector<Range> pending;    // written by the left list alone, and not in the right eye's buffers yet
   std::vector<Seen> seen;
-  ComPtr<ID3D12Resource> room;  // large enough for `pending`
+  Room rooms[rows::kinds];      // that of `kind` has room for `pending` behind what is used
 };
 void turn(const std::string& share);
-bool on();
+bool on(rows::Kind kind);
 bool take(Shared& s, const Pipeline& pipeline, const Root& root, const std::vector<UINT64>& values);  // true: the right list leaves this pass out
 bool touched(const Shared& s, UINT n, const D3D12_RESOURCE_BARRIER* b);  // by one of these barriers, so settle() has to come first
-void settle(Shared& s, ID3D12GraphicsCommandList* left, ID3D12GraphicsCommandList* right);  // the caller keeps `room` until the GPU is done
+void settle(Shared& s, ID3D12GraphicsCommandList* left, ID3D12GraphicsCommandList* right);  // before it, the caller sees to it that the room of this kind lives until the GPU is done
+void look(const Pipeline& pipeline, const Root& root, const std::vector<UINT64>& values);  // remembers the table that says what is loaded, for drift()
+void drift(ID3D12CommandQueue* queue);  // [eyes] streaming_check, between two frames: how far the two eyes' tables are apart
+void same_for_both(const Pipeline& pipeline, const Root& root, const std::vector<UINT64>& values);  // marks what this pass writes
 void check(ID3D12CommandQueue* queue, const Shared& s);  // just before both lists are submitted
 void report(double frames);
 void forget();
@@ -376,6 +438,8 @@ struct Wish {
   bool automatic;       // the game leaves the multiplier to NVIDIA's
 };
 Wish wish();          // what the game's menu asks for
+bool sleep_known();   // the game waits for Reflex through us, in the last second
+int64_t slept();      // microseconds that it did so since the last call
 }  // namespace framegen
 // The finished picture without the HUD, for frame generation: anvil12_eyes_hud.cpp
 namespace hud {
@@ -415,6 +479,8 @@ namespace generate {
 struct Wish {
   bool on{};              // [fg] enabled
   unsigned multiplier{};  // 0: the game's menu decides
+  bool automatic{};       // instead: as many as it takes to reach `hz`, between the next two
+  unsigned low{}, high{};
   unsigned hz{};          // pictures a second to stay under; 0: the display's own
   bool hudless{};         // the generator gets the picture without the HUD, which is put over its pictures afterwards
   bool nearer{};          // each generated picture gets the HUD of the drawn one that is nearer in time, not always the newer one's
@@ -424,6 +490,7 @@ void want(const Wish& wish);
 HRESULT chain_made(IUnknown* queue, IDXGISwapChain** out, const std::function<HRESULT(IUnknown*)>& make);
 void camera(const float* block);  // the main view's constants, as the game wrote them
 bool caught(ID3D12CommandQueue* queue, const std::shared_ptr<hud::Clean>& clean);  // its lists were submitted; true: a frame has it, and holds it as long as it is used
+void begins(ID3D12CommandQueue* queue);  // before the game's lists are submitted there: marks a frame's first ones, for the time that the card needs
 void sent(ID3D12CommandQueue* queue, bool both);  // the lists of guides() were submitted there, just now: what the camera is now belongs to them. Not both: the left eye's alone
 // After both eyes' DLSS, on their lists: copies of motion and depth, moved to the side by as much as the pictures (`by` of `width` pixels).
 void guides(ID3D12GraphicsCommandList* left, ID3D12GraphicsCommandList* right, const NVSDK_NGX_Parameter* params, int flags, int by, UINT width, bool reset);
@@ -479,6 +546,11 @@ void other_code_drew();  // DLSS on NVIDIA cards records past the list's own met
 void forget_blocks();
 bool no_list_open();     // for both eyes: anvil12_eyes_lists.cpp
 bool switched_on();
+namespace comfort {  // less 3D in close-ups and with long lenses: anvil12_eyes_comfort.cpp
+void want(double percent);  // stereo.max_crossed
+void look(ID3D12GraphicsCommandList* left, const NVSDK_NGX_Parameter* params, bool reset);
+double limited(double wanted, bool in_use, const std::function<bool()>& idle);
+}  // namespace comfort
 double convergence();  // metres to the screen; 0: the eyes look in parallel, and the horizon lies on it
 void read_settings(bool first);
 void watch(ID3D12Object* object, void (*gone)(void*), void* record);  // when the object ends
