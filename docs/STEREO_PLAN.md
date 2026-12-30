@@ -1364,6 +1364,7 @@ Option `stereo.max_crossed`, percent of the picture's width, 0 = off (then nothi
 - **At a cut `follow()` does what it does today** for a changed distance: wait for the card, change `b`, begin the histories once. The game's reset has begun them already. After the wait the depth of the new shot's first frame is there, so `Zn` is known: **no guess and no memory of earlier shots is needed**, which CONTROL has because its depth comes two frames late.
   If the card isn't idle in time, try again in the next two frames, then leave it until the next cut. If `b` differs by less than 5 %, do nothing.
 - **Within a shot `b` stays.** Each change costs that wait, because blocks are rewritten where they lie. So somebody who walks up to the camera can exceed the limit until the next cut.
+- **Back to play without a cut:** if the lens has been in play's range for half a second and `b` is still reduced, that counts as a cut too. Otherwise a cutscene that glides into play would leave play almost flat until the next cut.
 - **Play:** rule 2 doesn't act there. CONTROL allows 7.5 % in play; here that would need something nearer than about 0.6 m.
 - **Spyglass and aiming:** the spyglass has the lens of play (log and recording, nine uses; whether any of them was zoomed in isn't known), so it needs nothing of its own. A jump of the lens counts as a cut.
 
