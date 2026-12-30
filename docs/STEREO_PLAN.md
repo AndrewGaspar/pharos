@@ -1622,6 +1622,43 @@ Option `stereo.max_crossed`, percent of the picture's width, 0 = off (then nothi
 
 **Left out, on purpose:** moving the screen toward the subject. With 2 % both ways it would have put the close-up at -38 and 38 instead of -58 and 21, the same depth in all, and it changes the shift, which restarts the generator. Left out as well: easing, and the eight remembered shots. If the person finds the limit too weak or notices steps, easing is the next thing, and it needs a `b` that can change without the wait.
 
+### The limit at work (r37, 30 December 2026)
+
+*Live,* build `6da5a37c`, RTX 5090, 3840x2160: the opening scene twice, with `max_crossed=3` and with 0. From the log, with 3:
+
+| Frame | Lens `P` | Nearest | Eyes apart | Which rule (calculated) |
+|---|---|---|---|---|
+| 26519 | 4.27 | 0.77 m | 13.3 mm | near |
+| 26520 | 4.27 | 1.31 m | 25.4 mm | lens: 65 * 1.667 / 4.27 |
+| 27481 | 5.35 | 2.08 m | 20.2 mm | lens: 65 * 1.667 / 5.35 |
+
+At 26936 and 27696, with the lens at 1.55, the 65 mm came back. The two values of the first cut fell in a black picture with a caption, so nobody sees that step.
+
+*Measured* in saved pairs of the same shots, pixels of 3840, right minus left (minus = in front of the screen). The moments aren't exactly the same, because the scene ran twice:
+
+| Shot | Thing | Limit 0 | Limit 3 |
+|---|---|---|---|
+| Man at the gun (frames 37536, 26640) | head | -31 | -12 |
+| | shirt | -35 (0.9 % of the width) | -14 |
+| | rigging behind | +97 | +38 |
+| Man at the railing (38384, 27488) | arm | -19 | -7 |
+| | mast | +88 | +27 |
+
+- **The depth of the whole shot shrinks as calculated,** to about 0.39 and 0.31 of what it was. In the pairs looked at, the picture is whole in both eyes.
+- **These two shots didn't need the limit of 3 %.** Without it the measured things came out by at most 0.9 to 1.0 % (the gun's edge: -37 pixels). The long lens alone made them flatter: it holds the background back, not the near things.
+  Whether the flatter picture is the more pleasant one is for the person to say; nobody has looked at it on the display yet.
+- **The shot between them did need it, and didn't get it.** A man on hands and knees right before the camera, lens 1.55: rule 2 acts only above 1.75, so the eyes stay 65 mm apart. *Measured,* windows of 200 to 420 pixels:
+
+| | Limit 0 (frame 38112) | Limit 3 (frame 27216) |
+|---|---|---|
+| Forearm | -220 to -222, **5.7 to 5.8 %** out | -202 to -204, **5.3 %** (likeness only 0.60 to 0.79) |
+| Hand | -179 to -181, 4.7 % (likeness 0.71 to 0.84) | -181 to -187, 4.7 to 4.9 % (0.77 to 0.79) |
+| Deck's grating | -225 to -237, 5.9 to 6.2 % | not in the picture |
+
+  So with `max_crossed=3` a cutscene can still come out by nearly 6 %, if its lens is about as long as play's. *Open:* near things would have to count at a cut to a shorter lens too, without taking depth from play.
+- The near rule set one frame of this scene, in the black picture. A long-lens close-up in which it really acts hasn't been seen yet. In play it still doesn't act.
+- The offsets come from matching small places by likeness (0.89 to 1.00 for those in the first table), not from the game's depth.
+
 ### Flat while the lens changes (found 30 December, dev.8 to dev.10's first build)
 
 **Measured** in the recording and the log of the evening of 30 December. While the game changes its lens, the right eye isn't moved: coast and near mast both have the offset of infinity (-20.5 pixels of 1920), and the shift stays the old lens's.
