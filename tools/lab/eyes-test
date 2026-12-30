@@ -1164,4 +1164,8 @@ fi
 for who in sternlight anvil12-eyes nothing; do echo "carried: $who $(grep -c "^$who " "$work/who.txt" || true) runs$([[ $who != anvil12-eyes || $by != package ]] || sed -n 's/^anvil12-eyes / /p' "$work/who.txt" | tr -d '\n')"; done
 [[ $fail == 0 ]] || exit 1
 [[ -z $invalid ]] || { echo "NOT JUDGED, repeat when the processor is up to speed:$invalid"; exit 4; }
-gpu_passed "${programs[@]}"; rm -f "$work"/*/eye; echo PASSED  # what failed keeps its pictures
+gpu_passed "${programs[@]}"
+for eye in "$work"/*/eye; do  # what failed keeps its pictures, and so do the runs named in EYES_KEEP="cut-rope cut-rope-beside"
+  name=${eye%/eye}; [[ " ${EYES_KEEP:-} " == *" ${name##*/} "* ]] || rm -f "$eye"
+done
+echo PASSED
