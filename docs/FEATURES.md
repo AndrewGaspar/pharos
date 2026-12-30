@@ -119,7 +119,7 @@ table in every game, with about the same experience. This page is written by `sc
 | OpenXR headsets | lab | no | no | no | no | no | no | no |
 | 3D startup artwork | lab | lab | lab | no | no | no | no | no |
 
-- **Stereo 3D:** The game drawn for each eye, with depth and pop-out settings. The standard in every game is a second view that is really rendered, never one guessed from depth (the person's decision, 2026-12-27). Options: `stereo.mode`, `stereo.separation`, `stereo.convergence`, `stereo.swap`, `stereo.show`, `stereo.effects`, `startup.*`.
+- **Stereo 3D:** The game drawn for each eye, with depth and pop-out settings. The standard in every game is a second view that is really rendered, never one guessed from depth (the person's decision, 2026-12-27). Options: `stereo.mode`, `stereo.separation`, `stereo.convergence`, `stereo.max_crossed`, `stereo.swap`, `stereo.show`, `stereo.effects`, `startup.*`.
 - **Full or half width, and 3D streams:** Full resolution for each eye where the display takes it, chosen by itself in a 3D stream. Options: `stereo.output`, `stereo.eye_size`.
 - **3D with FSR:** 3D on cards without DLSS. Uses the options of: Stereo 3D, FSR 3.1 upscaling.
 - **Markers and crosshair at their target's depth:** In 3D, icons and the crosshair sit where the thing they point at is. Options: `stereo.markers`.

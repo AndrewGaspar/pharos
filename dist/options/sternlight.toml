@@ -6,7 +6,7 @@
 
 surface = "sternlight"
 title = "Sternlight"
-has = ["fg.enabled", "fg.count", "stereo.mode", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.show"]
+has = ["fg.enabled", "fg.count", "stereo.mode", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap", "stereo.show"]
 
 [words]
 game = "Black Flag Resynced"
