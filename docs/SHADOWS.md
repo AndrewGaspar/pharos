@@ -152,6 +152,12 @@ of candidates.
 pyramid, terrain patches, rain, volumetric fog, `LightCullmask`, `MPHCullBVH` and the watch on motion blur. Each eye needs its own history for the
 same reason: `CS_Skinning` never binds the main block. DLSS goes through Streamline here too.
 
+**Probably the same torn geometry.** In Resynced the right eye can lose pieces of geometry, because a table on the card that says what is loaded exists once
+per eye, while the CPU reads the left eye's requests only (STEREO_PLAN.md, "Torn geometry in the right eye only"; the cause isn't proven yet). Shadows
+has all five `MPHStream*` passes: `Database_TableFlush` is the same shader, `MPHStreamBuildLoadRequests` has the same code instruction by instruction under another
+digest, and `MPHCullClusters` tests the state the same way (static). So a second-eye build here should start with the same cure, if it proves right in Resynced: `MPHStreamBuildLoadRequests` once for both
+eyes. How often it runs in a frame, on which queue, and how large the table is, only a capture can tell.
+
 **The same thing at another place.**
 
 | What | Shadows |
