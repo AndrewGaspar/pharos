@@ -20,6 +20,10 @@ struct HeadView {
   float right, up, back;  // its offset from the game's camera, along the camera's axes
   float w, h;             // the drawn frustum's size in units of the game's
 };
+// When the game last drew something that only shows while the player aims a bow, GetTickCount64's milliseconds
+// (stereo/markers.cpp, stereo/camera.cpp). The head window can hold still meanwhile (head/camera.cpp).
+inline std::atomic<uint64_t> g_aim_seen{0};
+
 struct HeadViews {
   std::mutex mutex;
   HeadView view[4]{};  // passes are recorded while the engine already builds the next camera

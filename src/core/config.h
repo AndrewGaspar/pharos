@@ -35,6 +35,7 @@ struct HeadConfig {
   bool openxr_on_nvidia = false;
   float at[3] = {0, 0, 600}, sway[3] = {100, 40, 60};
   float period = 6, ipd = 63;
+  std::string aim = "hold";  // hold (sideways and up, while a bow is drawn or Senu searches) | move
   float screen_width = 597, distance = 600;  // the picture on the display; the viewer who sees the game's framing
   float depth = .38f, motion = 1, reach = 200;
   bool operator==(const HeadConfig&) const = default;

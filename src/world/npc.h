@@ -12,5 +12,7 @@ namespace aco {
 // The value is game data (not saved); nothing else is changed. See docs/ENGINE_NOTES.md,
 // "NPC population".
 void npc_on_present();
+// Metres from the game's camera to the player, on foot 2 to 5, with Senu 20 or more; -1 = unknown. Origins 1.62.
+float npc_camera_player_distance();
 
 } // namespace aco

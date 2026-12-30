@@ -188,6 +188,7 @@ Config load() {
   c.head.distance = std::clamp(read_float(L"distance", 600, L"head"), 100.f, 10000.f);
   c.head.depth = std::clamp(read_float(L"depth", .38f, L"head"), 0.f, 1.f);
   c.head.motion = std::clamp(read_float(L"motion", 1, L"head"), 0.f, 2.f);
+  c.head.aim = read_str(L"aim", "hold", L"head");
   c.head.reach = std::clamp(read_float(L"reach", 200, L"head"), 0.f, 1000.f);
   c.openxr.display = read_str(L"display", "auto", L"openxr");
   c.openxr.width = std::clamp(read_float(L"width", 0, L"openxr"), 0.f, 20.f);

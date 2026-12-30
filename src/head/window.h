@@ -23,6 +23,7 @@ struct Setup {
   float depth = 1;                      // share of the real distance between the eyes that is used
   float motion = 1;                     // share of the head's movement that is used
   float reach = .2f;                    // head movement past this many metres has no further effect
+  float aside = 1;                      // share of the movement sideways and up that is left while the player aims
 };
 // The game's symmetric frustum, as tangents of its half angles.
 struct Lens {
@@ -33,6 +34,22 @@ struct Window {
   float left, right, bottom, top;    // the off-centre frustum, tangents
   float separation;                  // each eye from the camera, game metres
   float convergence;                 // the glass's distance from the camera, game metres
+};
+
+// How much of the movement is left while the player aims, eased over kHold seconds each way. Without any, the middle of the
+// picture is the game's own line of sight again, at every depth: the reticle and what lies under it are where the game has them.
+class AimHold {
+ public:
+  static constexpr double kHold = .3;
+  float step(bool aiming, double now) {
+    const double past = now - then_;
+    then_ = now;
+    held_ = past >= 0 && past < 1 ? std::clamp(held_ + (aiming ? past : -past) / kHold, 0., 1.) : aiming ? 1 : 0;
+    return float(1 - held_ * held_ * (3 - 2 * held_));
+  }
+
+ private:
+  double then_ = -1e9, held_ = 0;
 };
 
 // Exact up to half the limit, then eases into it instead of stopping at it.
@@ -54,7 +71,7 @@ inline Window look_through(const Setup& s, const Lens& lens, const Eyes& eyes) {
                   (eyes.left.z + eyes.right.z) / 2};
   const float ex = eyes.right.x - eyes.left.x, ey = eyes.right.y - eyes.left.y, ez = eyes.right.z - eyes.left.z;
   Window w;
-  w.offset = {across * ease(s.motion * head.x, s.reach), across * ease(s.motion * head.y, s.reach),
+  w.offset = {s.aside * across * ease(s.motion * head.x, s.reach), s.aside * across * ease(s.motion * head.y, s.reach),
               deep * ease(s.motion * (head.z - s.distance), std::min(s.reach, s.distance * .8f))};
   w.convergence = glass + w.offset.z;
   w.left = (-half_x - w.offset.x) / w.convergence;

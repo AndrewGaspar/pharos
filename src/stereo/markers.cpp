@@ -11,6 +11,7 @@
 #include "core/lab.h"
 #include "dlss/kernels.h"
 #include "stereo/camera.h"
+#include "stereo/geometry.h"
 #include "stereo/marker_history.h"
 #include "stereo/marker_label.h"
 
@@ -696,6 +697,8 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
   const bool reticle = title::origins && plain && (page(atlas, 32, 32, DXGI_FORMAT_BC3_UNORM) ||
                                                     page(atlas, 32, 16, DXGI_FORMAT_BC3_UNORM) ||
                                                     page(atlas, 128, 128, DXGI_FORMAT_BC4_UNORM));
+  // The bars beside the bow's dot: in every dump they are there only while it is drawn. The dot's picture also makes key plates.
+  if (title::origins && plain && page(atlas, 32, 16, DXGI_FORMAT_BC3_UNORM)) g_aim_seen.store(GetTickCount64(), std::memory_order_relaxed);
   const bool badge = marker_badge(plain, atlas);
   const bool label_background = bracket || (sprite && page(atlas, 16, 16, DXGI_FORMAT_BC3_UNORM_SRGB));
   const auto mask = badge || label_background ? texture_at(ctx, first_atlas + 1) : D3D11_TEXTURE2D_DESC{};

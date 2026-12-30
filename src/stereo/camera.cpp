@@ -2123,6 +2123,7 @@ void cam_on_present(bool stereo_on) {
   bool zoom = zoom_seen.exchange(false);
   int bias = 0;
   if (title::origins && stereo_on && zoom && camera_at_player_head()) {
+    g_aim_seen.store(GetTickCount64(), std::memory_order_relaxed);  // the Predator Bow's view through its sight
     const auto& eye = config().stereo_aim_eye;
     bias = eye == "left" ? 1 : eye == "right" ? -1 : 0;
   }
