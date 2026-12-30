@@ -1072,7 +1072,8 @@ of one texel, in a format of known size, which is all that the game needs. Anyth
 
 *Tested (30 December, software driver, only the cases `ships-*` and `expose-*` of `tools/lab/eyes-test`; the whole run is still to come):* the test program has an exposure of the same form and something black right before the right eye alone. The measure is a camera
 beside the left one with the left one's exposure. From the fourth picture on at most 8 of 230,400 pixels differ from it, by 1 of 255; without the cure at least 1,280, by up to 40, and the check's lines say the right eye is 50 to 174 % brighter. The first three pictures,
-which the other cases leave out, count here with up to 1,500 pixels by 1 level: 1,422 differ there outside the exposure's field, with and without the cure. Also passed: a cut, twice in one list, frames without the pass, a new size of the window, switching on (the
+which the other cases leave out, count here too (`tools/lab/eyes-exposure`): in the exposure's fields the usual limit, elsewhere only pixels that differ without the cure as well, by 1 level. How many those are depends on the driver: 1,422 in software, 1,807 on the AMD card,
+where a fixed limit of 1,500 first let six cases fail. Also passed: a cut, twice in one list, frames without the pass, a new size of the window, switching on (the
 picture of the eighth frame with the cure is right) and off, a room that has to grow, the texture between the buffers, a texture of more than one texel (runs for both eyes), and the shipped settings with all four cures. The validation layer says nothing that it doesn't say without the
 cure. With dev.12's DLL, which doesn't have it, the cases of the cure fail and those that need none pass. *Limit of the test:* the
 first three frames after switching on aren't looked at (`expose-soon` looks at the fourth). By the code only the value of the last frame can be wrong there, for at most two frames, and nothing of it is kept.
