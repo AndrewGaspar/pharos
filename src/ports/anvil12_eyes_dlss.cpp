@@ -215,7 +215,7 @@ NVSDK_NGX_Result evaluate(L* list, const NVSDK_NGX_Handle* handle, const NVSDK_N
   for (auto* name : textures) {
     ID3D12Resource* texture{};
     if (!p.get(name, &texture) || !texture) continue;
-    auto* other = twin_of(texture);
+    auto* other = twin_if_known(texture);  // the game may have left one there that is gone
     if (!other) {
       shared += std::string(shared.empty() ? "" : ", ") + name;
       continue;

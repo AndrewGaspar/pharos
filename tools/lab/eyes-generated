@@ -15,6 +15,7 @@ arguments.add_argument("--from", type=int, default=60, dest="first")
 arguments.add_argument("--until", type=int, default=10**9)
 arguments.add_argument("--gaps", type=float, default=0, help="the largest standard deviation of the gaps, as a part of their mean")
 arguments.add_argument("--still", action="store_true", help="the camera stands: a generated picture is the drawn one, on each side")
+arguments.add_argument("--pairs", action="store_true", help="no picture shows the same eye in both halves")
 arguments.add_argument("--marked", type=int, default=-1, help="at most that many pixels are marked as wrong in a half; the largest number is printed")
 arguments.add_argument("--cap", type=float, default=0, help="pictures a second that must not be exceeded")
 arguments.add_argument("--missing", type=int, default=0, help="so many drawn pictures may be left out")
@@ -86,6 +87,9 @@ elif o.multiplier:
     for f, group in itertools.groupby(part, key=lambda p: p[1]):
         kinds = [p[2] for p in group]
         if kinds != list(range(1, o.multiplier)) + [0]: bad(f"frame {f} is shown as {kinds}, not at {o.multiplier}x")
+if o.pairs:
+    flat = [p[1] for p in part if p[4][0][2] == p[4][1][2]]
+    if flat: bad(f"{len(flat)} of {len(part)} pictures show the same eye in both halves, first in frame {flat[0]}")
 gaps = [b[0] - a[0] for a, b in itertools.pairwise(part)]
 mean, spread = (statistics.mean(gaps), statistics.pstdev(gaps)) if gaps else (0, 0)
 if o.gaps and spread > o.gaps * mean: bad(f"the gaps aren't even: {mean:.1f} ms, sd {spread:.1f}")
