@@ -277,13 +277,17 @@ class Launch:
         self.there()
         say(f"{self.folder.name}: at the spot after {time.time() - self.began:.0f} s")
         (self.dir / "replay.txt").write_text((r := hang_record.replay()) + "\n"); say(r)
-    def there(self):
-        for last in (False, False, True):  # while the player climbs, the game takes no new place: let go first
-            code, text = lab("teleport", I, *a.spot.split(), timeout=150); self.check()
+    def there(self): self.go(*a.spot.split())
+    def go(self, *place):
+        for last in (False, False, True):
+            code, text = lab("teleport", I, *place, timeout=150); self.check()
             if not code: break
-            if last or "fail unstable" not in text: raise Stop(1, f"teleport: {text.strip()[-300:]}")
-            if self.steps: self.steps[-1]["notes"].append("the player couldn't be put back at once")
-            self.do("key", I, "c"); self.pause(3)
+            turned = "camera at yaw" in text  # the player is there, and the camera isn't quite: it turns by itself for a while after a menu or a walk
+            if not turned and (last or "fail unstable" not in text): raise Stop(1, f"teleport: {text.strip()[-300:]}")
+            if self.steps: self.steps[-1]["notes"].append("put back again: " + re.sub(r"(?s).*(camera at yaw [^:]*|fail unstable).*", r"\1", text))
+            if last: break
+            if not turned: self.do("key", I, "c")  # while the player climbs, the game takes no new place: let go first
+            self.pause(3)
         self.pause(3)
 
     def step(self, name, off=False, **change):  # section_key=value: set, and wait until the frames have the size it means
@@ -342,7 +346,7 @@ class Launch:
         if m := re.search(r"ACOrigins\.exe +(\d+)MiB", sh("nvidia-smi", timeout=20)[1]): self.steps[-1]["notes"].append(f"video memory: {m[1]} MiB")
         for i in range(pictures): self.still = self.shot(f"still{i}")
     def walk(self):
-        self.do("turn", I, (float(a.spot.split()[3]) + 180) % 360); self.pause(2)  # not up the sphinx, which stands in front
+        lab("turn", I, (float(a.spot.split()[3]) + 180) % 360); self.check(); self.pause(2)  # not up the sphinx, which stands in front; near enough will do
         self.do("key", I, "w", "--down")
         try: self.steps[-1]["walk"] = self.measure(8, lambda: self.shot("walk"))
         finally: lab("key", I, "w", "--up")
@@ -396,7 +400,7 @@ class Launch:
         self.step("width quality", stereo_eye_size="width"); self.there(); self.jitter(); self.stand(2, 10); self.screen("map", "m"); self.screen("menu", "Escape"); self.walk()
         self.steps[-1]["notes"].append("the patch: " + ", ".join(f"{k} {v}" for k, v in self.eyewidth().items() if k != "jitter"))
         self.step("window quality again", stereo_eye_size="window"); self.there(); self.stand(1, 10); self.walk()
-        self.do("teleport", I, "alexandria-port", timeout=150); self.pause(6)
+        self.go("alexandria-port"); self.pause(3)
         for name, eye in (("harbour window", "window"), ("harbour width", "width"), ("harbour window again", "window")):
             self.step(name, stereo_eye_size=eye); self.stand(1, 6)
         for name, change in (("half", {"stereo_eye_size": "half"}), ("auto", {"stereo_eye_size": "auto"}), ("3D off", {"stereo_mode": "off"}), ("3D on", {"stereo_mode": "sbs"})):
