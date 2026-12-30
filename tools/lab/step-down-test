@@ -1,0 +1,6 @@
+#!/bin/bash
+# How long the automatic frame generation multiplier waits after a step down that was in vain (src/fg/step_down.h). No game, no card, a second.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd); out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
+g++ -std=c++20 -O1 -Wall -Wextra -I"$root/src" "$root/tools/probe/step_down_test.cpp" -o "$out/step-down-test"
+"$out/step-down-test"
