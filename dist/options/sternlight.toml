@@ -34,6 +34,7 @@ id = "odyssey-3d"
 label = "Odyssey 3D"
 help = "3D at 3840×2160 (1920×2160 for each eye), with the game's ray tracing and Frame Generation off. 3D then stays on for every start with this profile: before you play on an ordinary monitor, set Stereo 3D to Off. DLSS stays as you set it in the game."
 # Not `auto`: Quiver gives the game's Steam copy no QUIVER_DISPLAY_*, and without that `auto` stays flat and says nothing.
+# Quiver's "Play on" for Steam games (its update of 29 December 2026) sets 3D for one start by itself, but none of the other four.
 set = { "stereo.mode" = "sbs", "startup.width" = 3840, "startup.height" = 2160, "startup.ray_tracing" = "0", "startup.frame_generation" = "0" }
 
 # ---------------------------------------------------------------- what differs in Black Flag Resynced
@@ -45,13 +46,14 @@ apply = "restart"
 shipped = "0"
 
 [option."fg.count"]
-why = "The ini calls it `multiplier`. The mod makes at most 4×, and has no automatic choice yet. 2× and 4× have run in the game (r26), 3× only in software"
+why = "The ini calls it `multiplier`. The mod makes at most 4×, and has no automatic choice yet. 2×, 3× and 4× have run in the game (r26, r27)"
 key = "multiplier"
-help = "Frames shown for each rendered frame, in both eyes. 3× and 4× need an RTX 50 graphics card. 3× hasn't been tried in the game yet."
+help = "Frames shown for each rendered frame, in both eyes. 3× and 4× need an RTX 50 graphics card."
 drop_values = ["5", "6", "auto"]
 
 [option."stereo.mode"]
-why = "The mod does nothing at all in a start without 3D, so 3D can't come on later. The game has settings that 3D doesn't work with yet"
+why = "The mod does nothing at all in a start without 3D, so 3D can't come on later. The game has settings that 3D doesn't work with yet. Its `sbs` always packs both eyes at half width, so it is Quiver's `hsbs` too"
+stereo = { auto = "auto", sbs = "sbs", off = "off", hsbs = "sbs" }
 note = "Needs the game's ray tracing off, and keeps its Frame Generation off."
 apply = "restart"
 
@@ -63,6 +65,7 @@ note = "Works while the game uses DLSS."
 
 [option."startup.width"]
 file = "startup"
+follows = "display"
 section = "Display"
 key = "FullscreenWidth"
 type = "int"
@@ -75,6 +78,7 @@ apply = "restart"
 
 [option."startup.height"]
 file = "startup"
+follows = "display"
 section = "Display"
 key = "FullscreenHeight"
 type = "int"
@@ -87,6 +91,7 @@ apply = "restart"
 
 [option."startup.ray_tracing"]
 file = "startup"
+follows = "display"
 section = "Feature"
 key = "gi_mode"
 type = "enum"
@@ -97,6 +102,7 @@ apply = "restart"
 
 [option."startup.frame_generation"]
 file = "startup"
+follows = "display"
 section = "Feature"
 key = "frame_generation_type"
 type = "enum"
