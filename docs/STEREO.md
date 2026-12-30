@@ -382,8 +382,13 @@ window its real place again (WM_SIZE 1280x2160), Wine then has it on the 3D moni
 where 3840x2160 is in the mode list. At 00:24 it switched again while Wine still had the window on the main monitor. That
 Origins switches because of that message is inferred from the 0.1 s between them; the stand-in is told to.
 
-The mod can't move a picture that is in the wrong place, in 2D either. The monitor and size for a launch are Quiver's to set
-(its DISPLAY-PROFILES.md).
+The mod can't move a picture that is in the wrong place, but it can move the window (`[display] move_to_shown`, on; Origins; built on 30 December 2026). In a player's session the
+game started on *Automatic*: X had no main monitor, the first was the 5120x1440 one, whose list has no 3840x2160, so the game chose 1920x1080 and its picture
+filled a corner of the 3840x2160 monitor until they refocused the window (reported, with the log). That made Wine move the window, and Origins sets its
+display up again when its window has come to another monitor (static: WM_MOVE and WM_WINDOWPOSCHANGED, 0xa60f4c and 0xa60f00, to 0xa6c690 and 0xa4c520). So when the game
+covers the monitor Wine has it on, the compositor shows it on another one and both sides know that for 1.5 s on end, Pharos puts the window onto the shown monitor
+itself. Only while it is the foreground window, without activating it, at most twice a start and 5 s apart, never for a smaller window; each time `pharos.log` has a line. The monitor and
+size for a launch are still Quiver's to set (its DISPLAY-PROFILES.md).
 
 An older stand-in changed the main monitor's mode itself, which Origins doesn't do. Its pictures sat unscaled at 0,0, or up
 to 8,60 pixels off with the right main monitor. `game4` shows the first for a moment only, and the second not at all.
@@ -658,8 +663,14 @@ marker shader then takes an icon back to the game's view, matches its target the
 the way that target moved between the two views. Labels follow their icon. The crosshair, its spread
 marks and icons without a known target march along the game's own line of sight through the drawn
 depth to the first surface it meets. If something hides that point from the moved camera, the scene
-last seen beside the obstacle stands in. The head window doesn't move the flat HUD. `tools/interop-test/head_markers_test.sh` checks the shader against exact projections
+last seen beside the obstacle stands in. The flat HUD lies on the glass (next paragraph). `tools/interop-test/head_markers_test.sh` checks the shader against exact projections
 (offline: icons within 0.001 NDC, the crosshair within 0.006).
+
+**Origins' flat HUD lies on the glass** (built on 30 December 2026, not run in the game yet). The game draws it with a camera of its own at the origin and
+everything on a plane 2.5 m ahead. Through v45 that camera got the eyes' offsets like the scene's, so the HUD stood in front of the glass: with
+32.5 mm and 4 m by 6 of 1920 pixels in each eye. With the head window the offsets are larger and follow the viewer: 128 mm and 5.05 m, from a
+player's log, give 34 pixels (computed), and the level badge at the right edge was partly outside the left eye's picture (reported). Now that camera
+is the same for both eyes; the crosshair still takes the scene's depth by itself. Odyssey's HUD camera was always left alone.
 
 A quarter-resolution history holds newly visible foreground depth for 120 ms and eases back
 as an obstruction clears. Stereo replay uses the same history for both eyes. The icon batch
@@ -699,7 +710,14 @@ drawn. Text takes the depth of the icon drawn before it, if that lies to its lef
 also covers prompts without a badge, which have a key plate. A marker's distance stands 0.05 to 0.08 below its icon, so
 it was left out: over a bush its "64 m" read "6 4m" in one eye (live, pharos-hang r21, the head window on). Now an icon
 right above leads the text too: "64 m" stays whole and under its icon in both eyes over bushes, posts and Bayek's head (live,
-pharos-hang r23, and r25 with the head window on). World text without an icon still takes a depth per letter.
+pharos-hang r23, and r25 with the head window on). World text without an icon took a depth per letter through v45.
+
+**A text in the world decides once for the whole word** (built on 30 December 2026, offline only). A player with the head window saw a distance fall apart and drift
+away from its marker. Every recorded distance of a marker *set on the map* is drawn after its icon and lies within the limits above, also from where that
+player sat (computed); a *quest's* marker is in no recording with its distance, so its order isn't known. Now each such draw is issued twice: first the
+letters' places go into a buffer and nothing is drawn, then every letter reads the box around the word. The word takes the icon drawn before it, if that is
+to its left or right above; else the tracked target its icon would find; else it lies on the glass where the game put it. `head_markers_test.sh`
+holds text and icon together in both orders, with and without the head window, over a depth edge (2136 checks in all).
 
 An icon is two triangles and 62 empty ones at its corner (live dump, r43). They draw nothing, but used to
 record the depth behind the corner, which a label could pick up. Origins' marker shader now drops them.
@@ -1142,7 +1160,7 @@ The other passes with steps over the picture (static, from the shaders; Origins 
 | `DOFBokehBlur1A/1B/2Pass` | `blurDir0..2`, one pixel each | cured |
 | `BloomFilterPass`, `GaussianBloom7Pass` | `sampleOffsets` | cured |
 | `BloomPass`, the downscales | merge a block of pixels into one | right: the block is half as wide on the monitor already |
-| Depth of field: `DOFBokehWeightPass` and the one that writes the radius | none, or the pixel itself | right |
+| Depth of field: `DOFBokehWeightPass` and the one that writes the radius | none, or the pixel itself | right (the head window moves the focus of all eight: HEAD_WINDOW.md) |
 | Reflections (`NewSSLR*`) | rays through the projection; neighbours only to fill gaps | right |
 | Ambient occlusion (`SSBCAOPass`) | a radius through the projection | right |
 | Its smoothing (`SSBCHoriz/VertPass`) | a fixed number of pixels, written into the shader | smooths twice as far sideways, within one surface; left alone |

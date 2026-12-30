@@ -248,7 +248,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 - **Frame generation in 3D:** v40 stayed at 43.9 rendered fps instead of 45 after a hitch. The rule behind it is changed, but the lab never reproduced the fault, so the fix isn't proven.
 - **Stereo 3D:** A purple-white flash in one eye was seen once in Alexandria; it didn't come back after v18, and its cause isn't known.
-- **Head-tracked window:** Glaring white patches in dark interiors when leaning.
+- **Head-tracked window:** Glaring white patches in dark interiors when leaning; close-ups in cutscenes are framed off away from the middle.
 - **Bigger crowds:** A hitch near the eagle that the person reported was never reproduced.
 
 <details><summary>Notes and evidence</summary>
@@ -287,7 +287,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Enemy labels stay together, and HUD text stays flat | lab | Overlapping shields were last seen on the build before the last marker fixes (r20). The Loot prompt was not seen on the final build. | [STEREO.md](STEREO.md) "Live with the fix and Frame Generation on (r57, read from screenshots of both eyes)"; r38, r57; [STEREO.md](STEREO.md) "Live with the fix (r26, three alerts at the same post"; r26 |
 | Mouse cursor at depth | lab |  | [STEREO.md](STEREO.md) "their mouse or left-stick cursor share the screen plane" |
 | First-person bow aims with one eye | lab |  | [STEREO.md](STEREO.md) "Predator Bow and tracked markers"; r29 |
-| Head-tracked window | lab | Off by default; simulated eyes only. | [HEAD_WINDOW.md](HEAD_WINDOW.md) "Checked live" |
+| Head-tracked window | lab | Off by default. Played on the real 3D display with eye tracking (30 December 2026, v45): works, with faults in HUD, texts, focus and reticles; the cures are built and not run yet. | [HEAD_WINDOW.md](HEAD_WINDOW.md) "Checked live" |
 | OpenXR headsets | lab | A simulated headset; refused on 3D panels on NVIDIA. | [OPENXR.md](OPENXR.md) "Origins in the lab"; r106 to r109 |
 | 3D startup artwork | lab |  | [ENGINE_NOTES.md](ENGINE_NOTES.md) "Four fresh v26 game processes" |
 | The picture fills any screen | ? | The docs say nothing about shapes other than 16:9 and 16:10. |  |
@@ -1097,7 +1097,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: The game's graphics settings in the Quiver panel | Origins | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Valhalla | 5 | 3 | 7 | nobody |  |
 | Check the start in 3D on an Odyssey 3D: flat splash and logos, then 3D without a doubled frame | Origins | 4 | 1 | 7 | nobody |  |
-| Try the head-tracked window on the real 3D display | Origins | 4 | 1 | 7 | the person's eyes |  |
+| Lab run of the cures, then the same session again | Origins | 4 | 1 | 7 | nobody |  |
 | Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges | Origins, Valhalla | 4 | 1 | 7 | nobody |  |
 | Check that the mouse aims and clicks where it points at a reduced render scale | Syndicate, Unity | 4 | 1 | 7 | nobody |  |
 | Depth of field at half the width; then dialogue, cutscenes and photo mode | Origins | 4 | 1 | 7 | nobody |  |
