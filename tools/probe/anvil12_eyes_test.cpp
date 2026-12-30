@@ -578,7 +578,7 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateQueryHeap(&qh, IID_PPV_ARGS(&visibility)));
 
   // Views: written once to a heap of the CPU's, copied into the shader's for every pass.
-  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, solid_table, plain_solid_table, plant_table, planted_table, skin_table, figure_table, kinds };
+  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, solid_table, plain_solid_table, plant_table, planted_table, skin_table, figure_table, stream_table, streamed_table, kinds };
   const auto srv = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT64 first, UINT n) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};
     d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -703,11 +703,11 @@ int picture(UINT frames, double stand, const char* file) {
   const UINT* stream_read{};
   if (streams) {
     stream_start = compute("stream_start"), stream_decide = compute("stream_decide"), stream_load = compute("stream_load"), stream_show = compute("stream_show");
-    planted = graphics("planted", "plain", false);
+    if (!planted) planted = graphics("planted", "plain", false);
     stream_loaded = committed(def, buffer(512, true), uav), stream_list = committed(def, buffer(256, true), uav), stream_store = committed(def, buffer(stream_pieces * 4 * 16, true), uav);
     stream_back = committed(D3D12_HEAP_TYPE_READBACK, buffer(256), D3D12_RESOURCE_STATE_COPY_DEST), stream_read = map<UINT>(stream_back.Get());
-    uavs(plant_table, 1, stream_loaded.Get(), 0, 128), uavs(plant_table, 2, stream_list.Get(), 0, 64), uavs(plant_table, 5, stream_store.Get(), 16, stream_pieces * 4);
-    srv(planted_table, 1, stream_store.Get(), 16, 0, stream_pieces * 4);
+    uavs(stream_table, 1, stream_loaded.Get(), 0, 128), uavs(stream_table, 2, stream_list.Get(), 0, 64), uavs(stream_table, 5, stream_store.Get(), 16, stream_pieces * 4);
+    srv(streamed_table, 1, stream_store.Get(), 16, 0, stream_pieces * 4);
   }
 
   // EYES_FIGURE=1: from frame 40 on a new buffer holds a figure that was copied there from the skinning's output. 2: it is filled again in every frame, after it
@@ -1198,7 +1198,7 @@ int picture(UINT frames, double stand, const char* file) {
     if (drops_of || streams) {
       const auto theirs = scene(camera_at(frame), 0);
       memcpy(mapped + simulates_at, theirs.v.data(), scene_size);
-      for (int r = 0; r < 3; ++r) memcpy(own + 48 + r * 4, theirs.v.data() + 16 + r * 4, 12), own[60 + r] = float(here.eye[r]);
+      for (int r = 0; drops_of && r < 3; ++r) memcpy(own + 48 + r * 4, theirs.v.data() + 16 + r * 4, 12), own[60 + r] = float(here.eye[r]);
     }
     memcpy(mapped + at + own_at, own, sizeof(own));
     for (UINT k = 0; solids && k < 2; ++k) {
@@ -1215,7 +1215,7 @@ int picture(UINT frames, double stand, const char* file) {
     const UINT base = slot * 32;
     for (UINT t = 0; t < kinds; ++t) {
       dev->CopyDescriptorsSimple(table - 2, place(visible.Get(), (base + t) * table + 2), place(staging.Get(), t * table + 2), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + ((t >= depth_table && t < scrap_table) || (streams && t == plant_table) ? simulates_at : at), scene_size}, b{upload->GetGPUVirtualAddress() + at + own_at + (t == solid_table ? 512 : t == plain_solid_table ? 1024 : 0), 512};
+      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + ((t >= depth_table && t < scrap_table) || t == stream_table ? simulates_at : at), scene_size}, b{upload->GetGPUVirtualAddress() + at + own_at + (t == solid_table ? 512 : t == plain_solid_table ? 1024 : 0), 512};
       dev->CreateConstantBufferView(&a, place(visible.Get(), (base + t) * table));
       dev->CreateConstantBufferView(&b, place(visible.Get(), (base + t) * table + 1));
     }
@@ -1298,7 +1298,7 @@ int picture(UINT frames, double stand, const char* file) {
       change(l, plant_store.Get(), uav, read);
     }
     if (streams) {
-      const auto pass = [&](ID3D12PipelineState* p, UINT value) { l->SetComputeRoot32BitConstant(1, value, 0), dispatch(l, p, plant_table, 1, 1), done_writing(l); };
+      const auto pass = [&](ID3D12PipelineState* p, UINT value) { l->SetComputeRoot32BitConstant(1, value, 0), dispatch(l, p, stream_table, 1, 1), done_writing(l); };
       if (!frame) pass(stream_start.Get(), 0);
       for (UINT p = 0; frame > relaid && frame % relaid == known && p < stream_pieces; ++p)
         if (stream_read[p]) pass(stream_load.Get(), p);
@@ -1483,7 +1483,7 @@ int picture(UINT frames, double stand, const char* file) {
       const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
       l->RSSetViewports(1, &whole);
       l->SetPipelineState(planted.Get());
-      l->SetGraphicsRootDescriptorTable(0, shown(base + planted_table));
+      l->SetGraphicsRootDescriptorTable(0, shown(base + streamed_table));
       for (UINT p = 0; p < stream_pieces; ++p) {
         const UINT constants[2] = {p, p};
         l->SetGraphicsRoot32BitConstants(1, 2, constants, 0), l->DrawInstanced(4, 4, 0, 0);

@@ -354,7 +354,11 @@ void report(double frames) {
   for (const auto kind : {rows::plants, rows::streaming}) report(kind, frames);
 }
 void forget() {  // a list that still waits holds it through its allocator
+  ComPtr<ID3D12Resource> gone[3];  // let go of after the lock. drift() isn't called any more once 3D is off, so nobody else would let the game free its table
   std::lock_guard guard(g_lock);
   for (auto& r : g_rooms.of) r.Reset();
+  auto& d = g_drift;
+  d.alive.Swap(gone[0]), d.held[0].Swap(gone[1]), d.held[1].Swap(gone[2]);
+  d.table = {}, d.frame = 0;
 }
 }  // namespace anvil12::eyes::particles

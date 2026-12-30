@@ -844,22 +844,28 @@ if [[ $what != load ]]; then
   EYES_SCRIPT='60:share=plants 110:share=' run plants-tried 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
   same plants-tried plants-beside 7 && bad "the plants stay shared after it was switched off"
   same plants-tried plants-beside 4 2 && [[ $(left plants-tried) == "$(left plants-off)" ]] && said plants-tried 'plants are laid out once, for both eyes' && said plants-tried 'plants are laid out for each eye' || bad "the plants can't be shared and given back while it runs"
-  # The settings as they are shipped, with nothing for the lab but the start of 3D, in both forms. The test's own pass takes one of the shipped groups. The screen's distance only shifts
+  # The settings as they are shipped, with nothing for the lab but the start of 3D, in two forms: off as they are, on with all that waits for its first start in the game: the
+  # plants and the streaming shared, and the motion blur's group. The scene has something of each, and of the other groups. The test's own pass takes one of the shipped groups. The screen's distance only shifts
   # each picture, so it is 0 where a camera beside the left one is the measure; the second pair has not one line of its own.
-  ships='mode=sbs tracing=1 after=40'; rules=("$main" "${eye/ own / mvpnow }" "${plants[@]}")
-  export EYES_DLSS=10
+  ships='mode=sbs tracing=1 after=40'; rules=("$main" "${eye/ own / mvpnow }" "${plants[@]}" "watch streaming $(number stream_decide) u1/space0,u2/space0"
+    'unnamed@28 lamps 5 512 c12,16,c16,c28 lamp' "$(number precompute) mvpnow 5 512 20 precompute" "$(number precompute) mvpbefore 5 512 21 precompute" "$shade hairlight 5 512 r22-25 shade" "$shade blur 5 512 6 shade")
+  export EYES_DLSS=10 EYES_STREAM=1 EYES_MORE=1
   run ships-beside none picture 200 0.065 eye
-  for form in off:share= on:share=plants; do
+  groups=$(sed -n 's/^groups=\([a-z,]*\).*/\1/p' "$root/dist/sternlight.ini")
+  for form in off:share= "on:share=plants,streaming groups=$groups,blur"; do
     MOD=1 EYES_INI=sternlight.ini run ships-${form%%:*} "$ships ${form#*:} convergence=0" picture 200 0 eye
     MOD=1 EYES_INI=sternlight.ini run ships-screen-${form%%:*} "$ships ${form#*:}" picture 200 0 eye
     for one in ships-${form%%:*} ships-screen-${form%%:*}; do
       said $one '3D is on from frame' && ! said $one '3D goes off' && ! said $one 'another shot' || bad "with the shipped settings 3D doesn't come on and stay on, or a limit acts in play: $one"
     done
   done
-  [[ $(left ships-on) == "$(left ships-off)" && $(left ships-screen-on) == "$(left ships-screen-off)" ]] || bad "with the shipped settings shared plants change the left eye"
-  LEVELS=64 same ships-on ships-beside 5 || bad "with the shipped settings and shared plants the right eye isn't what a camera beside the left one sees"
-  LEVELS=64 same ships-off ships-beside 5 && bad "nobody notices that the shipped settings leave the plants to each eye"
-  unset EYES_DLSS; rules=("$main" "$eye" "${plants[@]}")
+  [[ $(left ships-on) == "$(left ships-off)" && $(left ships-screen-on) == "$(left ships-screen-off)" ]] || bad "with the shipped settings and all three cures the left eye is another one"
+  NOISE=1 LEVELS=64 same ships-on ships-beside 5 || bad "with the shipped settings and all three cures the right eye isn't what a camera beside the left one sees"
+  NOISE=1 LEVELS=64 same ships-off ships-beside 5 && bad "nobody notices that the shipped settings leave out the three cures"
+  for one in ships-on ships-screen-on; do
+    said $one 'plants are laid out once, for both eyes' && said $one 'what is loaded of the fine geometry is decided once, for both eyes' && ! said $one 'runs for both eyes\|no longer shared\|left a block alone' || bad "with the shipped settings a cure doesn't act: $one"
+  done
+  unset EYES_DLSS EYES_STREAM EYES_MORE; rules=("$main" "$eye" "${plants[@]}")
   if [[ $GPU == software ]]; then
     EYES_SCRIPT='30:share=plants' run plants-on 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
     same plants-on plants-beside 4 || bad "the plants can't be shared while it runs"
