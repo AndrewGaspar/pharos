@@ -4,6 +4,12 @@ Aegis is the Odyssey D3D11 port. Bifrost is the Valhalla D3D12 port. Both have i
 
 Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development build (`scripts/package-port syndicate <install>`, which writes `build/ports/gaslight/package` with `nvngx_dlss.dll`). How it renders at a lower size, its jitter, motion vectors, HUD handling and measured image quality are in [GASLIGHT.md](GASLIGHT.md#dlss-super-resolution). The render scale applies during play since dev.5 ([Live render scale](GASLIGHT.md#live-render-scale), live, r88 to r91). Nothing at the DXGI/Win32 boundary makes the game pick its display mode again, so Gaslight asks through the game itself. On desktops of an unusual shape (a phone's 2868×1320, 32:9) the game quits at startup when every common-aspect mode is shown under 720 lines, so Gaslight raises small scales there and logs it ([Smallest render size](GASLIGHT.md#smallest-render-size), measured).
 
+Sternlight 0.1.0-dev.15-rt, **made on 2026-12-30, not shipped: only for the case that ray tracing in 3D is clean in its first run in the game (r39).** The same DLL and notes as dev.15 below, with 3D allowed while the game's ray tracing is on:
+
+- `[eyes] tracing=1`, and the group `clusters`, which moves the lamps that light what the rays meet. *Tested* in software and on AMD (RADV) with the test program only.
+- Ray tracing stays the person's choice in the game's menu. The Odyssey 3D preset switches it off once, when it is chosen, because it costs frames. If it is switched on in the game later, Quiver takes that over and leaves it on (read in Quiver's code, not tried with this game).
+- *Known limit:* after Fast Travel with ray tracing on, 3D can stay off. Then set Stereo 3D to Off on Quiver's page, wait two seconds, and set it back; the game needn't be started again, although the page says so (by the code of both, not tried in the game).
+
 Sternlight 0.1.0-dev.15 (40e70ba2456f; its log still says dev.13), **made on 2026-12-30, not shipped yet.** New since dev.14:
 
 - **Near things in the right eye** are no longer smeared by the game's motion blur (group `blur`, on). *Live, r37* (RTX 5090): 19 of 76 near places were softer in the right eye without it, 0 of 129 with it.
