@@ -95,6 +95,16 @@ int main() {
   expect("a frame of 400 ms every 40", {hitches}, 3, 1);
   const auto loads = [](double s) { return s > 20 && s < 30 ? Load{300, 5} : Load{12, 23}; };
   expect("10 s of loading at 3 a second", {loads}, 5, 2);
+  // As it was in the game: 60 in menus, 22 to 34 in the world. A slow start of a load or a cutscene, whenever it comes within a second, changes nothing.
+  for (double from = 20; from < 21; from += .1) {
+    const auto start = [=](double s) { return s > from && s < from + 1 ? Load{12, 60} : Load{8, 9}; };
+    if (const auto r = play({start, 165, 2, 6, 40}); r.changes.size() > 1) printf("  FAILED: a slow second at %.1f s changes the number %zu times\n", from, r.changes.size()), failed = 1;
+  }
+  // A load of 5 s with 20 a second between two menus: up once, and back in two steps at most: making more pictures costs the card time that counts as the game's. In the menu nobody wants 27 frames a second for long.
+  const auto between = [](double s) { return s > 20 && s < 25 ? Load{45, 10} : Load{8, 9}; };
+  if (const auto r = expect("a slow load of 5 s between two menus", {between, 165, 2, 6, 60}, 3, 3); r.changes.back().at > 33) printf("  FAILED: it takes too long to come back\n"), failed = 1;
+  const auto world = [](double s) { return s < 5 ? Load{8, 9} : Load{12, 1000 / (28 + 6 * std::sin(s * 2 * 3.14159 / 25)) - 8}; };
+  expect("a menu, then 22 to 34 a second in the world", {world, 165, 2, 6, 120}, play({world, 165, 2, 6, 120}).last, 11);
   // Reflex waits for a card that is slower: that isn't time to spare. Without the card's time nobody could tell, and it would come down in vain: then it has to become rare.
   const Game blind{steady(12, 23), 165, 2, 6, 300, true, false};
   expect("the card is slower, its time isn't known", blind, play(blind).last, 16);

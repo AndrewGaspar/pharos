@@ -9,7 +9,9 @@
 // The rule is Origins' (docs/FRAME_GENERATION.md, `count=auto`): up when the game can't reach target / multiplier, by more than 10 %, for two windows of a second;
 // down when there are 15 % to spare at the next lower one, for three; and a way down that is taken back within 6 s closes the way down for 10 s, twice as
 // long each time, up to 60. Other than there:
-//   - up goes straight to the number that fits. From 2x, a game with 35 frames a second needs 5x on a display with 165 Hz: not four steps of 2 s.
+//   - both ways go straight to the number that fits. From 2x, a game with 35 frames a second needs 5x on a display with 165 Hz: not four steps of 2 s. And after
+//     a slow load a menu isn't held at 27 frames a second and let go step by step. Up, the better of the two seconds counts: a load or a cutscene that is
+//     just getting faster needs less. Down, only as far as the card's time is known; else by one.
 //   - a window counts by its usual frames. A single long one changes nothing, and Origins' rule for hitches (below 60 % of the cap) would have kept that game at 2x for good.
 //   - what the game could do is told by the card's time too: Reflex also waits when the card is the slower one, and that isn't time to spare.
 namespace anvil12::eyes::generate {
@@ -42,18 +44,26 @@ class Automatic {
     if (f.busy > 0) busy_.push_back(f.busy);
     if (f.now - start_ < 1000000 || all_.size() < 5) return false;
     reached_ = 1e6 / usual(all_);
-    possible_ = 1e6 / std::max(usual(own_), busy_.size() * 2 >= all_.size() ? usual(busy_) : 0.);
+    const bool known = busy_.size() * 2 >= all_.size();
+    possible_ = 1e6 / std::max(usual(own_), known ? usual(busy_) : 0.);
     clear(), start_ = f.now;
     if (hz <= 0 || low_ == high_ || reached_ < 12) return up_ = down_ = 0, false;  // so few aren't a game that runs: it loads
-    up_ = count_ < high_ && reached_ < .9 * hz / count_ ? up_ + 1 : 0;
-    down_ = count_ > low_ && f.now >= closed_ && .85 * possible_ >= hz / (count_ - 1) ? down_ + 1 : 0;
+    const auto short_of = [&](unsigned n) { return reached_ < .9 * hz / n; };
+    const auto enough_for = [&](unsigned n) { return .85 * possible_ >= hz / n; };
+    unsigned fits = count_;
+    while (fits < high_ && short_of(fits)) ++fits;
+    if (fits > count_) up_to_ = up_ ? std::min(up_to_, fits) : fits, ++up_;
+    else up_ = 0;
+    fits = count_;
+    while (f.now >= closed_ && fits > low_ && enough_for(fits - 1) && (known || fits == count_)) --fits;
+    if (fits < count_) down_to_ = down_ ? std::max(down_to_, fits) : fits, ++down_;
+    else down_ = 0;
     if (dropped_ && f.now - dropped_ > 20000000) closing_ = 10, dropped_ = 0;  // that one was right
     if (up_ >= 2) {
-      do ++count_;
-      while (count_ < high_ && reached_ < .9 * hz / count_);
+      count_ = up_to_;
       if (dropped_ && f.now - dropped_ < 6000000) closed_ = f.now + closing_ * 1000000, closing_ = std::min<int64_t>(closing_ * 2, 60), dropped_ = 0;
     } else if (down_ >= 3) {
-      --count_, dropped_ = f.now;
+      count_ = down_to_, dropped_ = f.now;
     } else {
       return false;
     }
@@ -74,7 +84,7 @@ class Automatic {
   }
   void clear() { all_.clear(), own_.clear(), busy_.clear(); }
 
-  unsigned low_{}, high_{}, count_{}, up_{}, down_{};
+  unsigned low_{}, high_{}, count_{}, up_{}, down_{}, up_to_{}, down_to_{};
   int64_t start_{}, last_{}, dropped_{}, closed_{}, closing_{10};
   double reached_{}, possible_{};
   std::vector<double> all_, own_, busy_;

@@ -145,10 +145,10 @@ number_of_pictures() {
     [[ $(anew number-switched) == 4 && $(begun number-switched) == 2 ]] || bad "the number of pictures changed on the way: $(anew number-switched) generators, the history began $(begun number-switched) times"
   # The card makes no more than four between two: 6x becomes 5x.
   EYES_NGX_MOST=4 run number-limited "$on multiplier=6" picture 120 0 eye
-  shown number-limited --multiplier 5 && [[ $(readout number-limited) == 'on, 5x' ]] || bad "more pictures are asked for than the card makes: $(readout number-limited)"
+  shown number-limited --multiplier 5 && [[ $(readout number-limited) == *'now|on, 5x' ]] || bad "more pictures are asked for than the card makes: $(readout number-limited)"
   # A library that wants to be made for just the number: it is made anew for each, and generation goes on.
   EYES_NGX_EXACT=1 EYES_SCRIPT='100:multiplier=2' run number-exact "$on multiplier=4" picture 170 0 eye
-  shown number-exact --short 1 && shown number-exact --short 1 --from 125 --multiplier 2 && said number-exact 'made anew for each number' && [[ $(readout number-exact) == 'on, 4x|on, 2x' ]] || bad "a generator that takes no smaller number ends generation: $(readout number-exact)"
+  shown number-exact --short 1 && shown number-exact --short 1 --from 125 --multiplier 2 && said number-exact 'made anew for each number' && [[ $(readout number-exact) == *'now|on, 4x|on, 2x' ]] || bad "a generator that takes no smaller number ends generation: $(readout number-exact)"
   # Chosen by the mod, for 100 pictures a second. The game has much to do, then little, then much: up to 5x or 6x at once, down one by one, and up. No history is lost on the way.
   # First Reflex waits and tells how long, then we do, because the game doesn't wait for Reflex through us.
   for n in 2 1; do
