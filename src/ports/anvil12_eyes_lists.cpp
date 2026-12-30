@@ -1101,6 +1101,7 @@ struct Spent {
   unsigned since, moved_since;  // moved_since: also the last change of what moves
 } g_spent;
 // Which views' blocks came in a frame. While the lens changes, the block names the one before beside its own; whether that is so in the game too is what `followed` tells.
+bool same_lens(double a, double b) { return std::abs(a - b) <= 1e-3 * std::abs(b); }
 struct Views {  // g_submitting
   unsigned frame{}, frames{}, only_others{}, zooming{}, followed{}, two{};
   bool any_main{}, any_other{}, said{};
@@ -1109,7 +1110,7 @@ struct Views {  // g_submitting
     if (frame == g_frame) return;
     if (any_main || any_other) {
       ++frames, only_others += !any_main;
-      if (any_main && now.across != now.across_before) ++zooming, followed += last.known && std::abs(now.across_before - last.across) < 1e-4 * last.across;
+      if (any_main && std::abs(now.across - now.across_before) > 1e-4 * now.across) ++zooming, followed += last.known && std::abs(now.across_before - last.across) < 1e-4 * last.across;
       if (any_main) last = now;
     }
     frame = g_frame, any_main = any_other = false;
@@ -1117,7 +1118,7 @@ struct Views {  // g_submitting
   void main(const camera::Main& m) {
     turn();
     if (!any_main) now = m, any_main = true;
-    else if (std::abs(m.across - now.across) > 1e-3 * std::abs(now.across)) {
+    else if (!same_lens(m.across, now.across)) {
       ++two;
       if (!std::exchange(said, true))
         ACO_LOG("eyes: frame %u: two views of the picture's shape with different lenses: %.3f at %.1f %.1f %.1f and %.3f at %.1f %.1f %.1f. Said once", frame, now.across, now.eye[0], now.eye[1], now.eye[2],
@@ -1125,10 +1126,10 @@ struct Views {  // g_submitting
     }
   }
   void other() { turn(), any_other = true; }
-  void report() {
+  void report(unsigned all) {
     turn();
-    if (frames)
-      ACO_LOG("eyes: the main camera: another lens than the frame before in %u of %u frames, in %u of them the last frame's; other views only in %u, two lenses %u times", zooming, frames, followed, only_others, two);
+    ACO_LOG("eyes: the main camera: another lens than the frame before in %u of %u frames, in %u of them the last frame's; other views only in %u, two lenses %u times, no camera's block in %u of all %u frames", zooming, frames,
+            followed, only_others, two, all > frames ? all - frames : 0, all);
     frames = only_others = zooming = followed = two = 0;
   }
 } g_views;
@@ -1150,7 +1151,7 @@ void report() {
           double(s.reads[1].times) / frames, double(s.reads[1].bytes) / 1024 / frames, us(s.reads[1].time), double(s.reads[0].times) / frames, double(s.reads[0].bytes) / 1024 / frames, us(s.reads[0].time));
   ACO_LOG("eyes: per frame: %.1f submissions; the GPU copies %.0f KB in %.0f pieces, %.0f us to list them, while others read; %u times a rule came too late since the last line", double(s.submissions) / frames,
           double(s.copied.bytes) / 1024 / frames, double(s.copied.runs) / frames, us(s.copy), g_late.exchange(0));
-  g_views.report();
+  g_views.report(frames);
   lamps::report(frames);
   particles::report(frames);
   if (const unsigned n = left_shared()) ACO_LOG("eyes: %u buffers filled from the skinning stay shared", n);
@@ -1299,17 +1300,21 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
   changed.clear();
   for (auto* b : read)
     if (b && b->changed) changed.push_back(b);
-  UINT first = ~0u;  // of the main view's blocks, the one that is read first
+  std::pair first{true, ~0u};  // of the main view's blocks, the one that is read first
   bool others = false;
   for (auto* b : changed)
     if (camera::Main seen; b->main) {
       if (const auto view = camera::read(b->left.data(), b->size / 4, seen); view != camera::View::main) {
         others |= view == camera::View::other;
+        if (static bool said; seen.other_depth && !std::exchange(said, true))
+          ACO_LOG("eyes: frame %u: a view of the picture's shape isn't taken for the main one, for its depth: %g, %g. Said once", g_frame.load(), seen.deep, seen.near_by);
         continue;
       }
       g_views.main(seen);
-      if (b->order >= first) continue;
-      g_camera = seen, first = b->order;
+      // One whose lens is the one beside it comes before one whose lens isn't, whatever is read first: the latter only counts where there is no other.
+      const std::pair rank{!same_lens(seen.across, seen.across_before), b->order};
+      if (rank >= first) continue;
+      g_camera = seen, first = rank;
       if (g_set.generate) generate::camera(b->left.data());
       if (interface_::keeps()) interface_::camera(b->left.data(), b->size / 4);
     }

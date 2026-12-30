@@ -94,11 +94,13 @@ View read(const float* v, size_t count, Main& out) {
   if (!shapes::rigid(now.m, true) || !shapes::rigid(before.m, true) || !shapes::perspective(main.m, true))
     return View::none;
   // Every view's block carries the main view's projection beside its place in the frame before, and probably that frame's: while the game zooms, the main view's own has another lens.
-  // So the lenses can't be compared. The main view is the one with that projection's shape and its way to write depth. A shadow map has no perspective, or is square with a depth
-  // range of its own. In the captured frames this rule and the one that compares the lenses agree on all 2,707 blocks with a camera (tools/probe/anvil12_camera_test.cpp).
+  // So the lenses can't be compared. The main view is the one with that projection's shape and its way to write depth. Where that is reversed, the number is near / (far - near): almost
+  // 0 in the world, more for a map seen from kilometres above, so only the direction counts. Where it isn't, the number itself does, which keeps out shadow maps with far / near below
+  // about 100; beyond that only their shape does. A shadow map has no perspective, or is square. In the captured frames this rule and the one that compares the lenses agree on all 2,707 blocks with a camera (tools/probe/anvil12_camera_test.cpp).
   if (!shapes::perspective(own.m, true)) return View::other;
   const double shape = own(1, 1) * main(0, 0), shape_of_main = main(1, 1) * own(0, 0);
-  if (!(std::abs(shape - shape_of_main) < 1e-3 * std::abs(shape_of_main)) || !(std::abs(own(2, 2) - main(2, 2)) < .01)) return View::other;
+  if (!(std::abs(shape - shape_of_main) < 1e-3 * std::abs(shape_of_main))) return View::other;
+  if (!(main(2, 2) > -.5 ? own(2, 2) > -.5 : std::abs(own(2, 2) - main(2, 2)) < .01)) return out.deep = own(2, 2), out.near_by = own(3, 2), out.other_depth = true, View::other;
   for (int i = 0; i < 3; ++i) {
     out.right[i] = now(0, i), out.eye[i] = now(3, i);
     out.right_before[i] = before(0, i), out.eye_before[i] = before(3, i);

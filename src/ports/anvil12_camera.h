@@ -28,6 +28,7 @@ struct Main {
   // Of the projection the picture is drawn with: clip x = across * view x; clip z = deep * view z + near_by, with clip w = -view z.
   double across{}, deep{}, near_by{};
   double tall{};           // clip y = tall * view y
+  bool other_depth{};      // read() has refused it for its depth alone: it has the picture's shape
   double across_before{};  // the lens that the block names for the frame before: another one while the game zooms, and while its map is open over a world that stands still
 };
 // How far apart two positions, or two axes, can be and still count as the same: what 32 bits leave.

@@ -980,6 +980,18 @@ Tests: `eyes-test`, the cases `plants-*`, where the eye's place decides the orde
 - *Tested in software,* each with dev.8's DLL too, where it fails: plants (at most 8 pixels differ, instead of 5,803), a figure in a new buffer (no new start), a screen that comes nearer (the history goes on, no generated picture is missing),
   a cut to a long lens with and without something near (13.1, 21.9 and 18.0 mm apart, as calculated), a cut that only the lens tells, the next frame's DLSS recorded early, a glide back into play. The picture of a camera that stands there anyway is the measure.
 
+### While the lens changes, and on the map (30 December 2026)
+
+*Measured in the evening's recording and log (dev.8):* while the game zooms, on leaving the spyglass for instance, and while the map is open, the right eye wasn't moved at all: the whole picture lay at infinity. On the ship that was up to
+1,346 of 7,680 frames, map and menus among them.
+
+*Cause:* the main camera's block was recognised by its lens, byte 448 against byte 640. Byte 640 belongs with what the block says of the frame before (*captured:* in shadow views' blocks 128, 384 and 640 are the main camera's, with this frame's
+jitter), so its lens is probably that frame's. *No captured frame has a changing lens;* that the map keeps the world's lens there is concluded from the log.
+
+*Cure:* the shape of the picture and the direction in which depth is written decide, not the lens; of two such views in one submission the one with an unchanged lens counts. What belongs to the frame before moves by that frame's lens. *Tested in software:* a lens that glides for 120 frames, a thing with matrices for both frames, and a
+constant other lens at byte 640: at most 8 pixels differ from a camera beside the left one, with dev.8 and the first dev.10 up to 148,592. *Other views stay out:* `tools/probe/anvil12_camera_test.cpp` with made-up views, and with all
+3,008 blocks of the captured frames, where the old rule and this one agree on each. *Not known:* reflections, menus and the map were never captured. The log says how often the lens differs, whether it was the last frame's, and if a frame has two.
+
 ### The interface, written down for some frames (30 December 2026)
 
 *Built and tested in software, not run in the game.* For the rule that puts markers at their target's depth: `[eyes] interface_keep=1` at the start, then `interface=N` with a new number N at any time while 3D is on. For `interface_frames` frames (120)

@@ -816,7 +816,7 @@ if [[ $what != load ]]; then
   # the frame before moves by that frame's lens (EYES_SOLIDS: a thing with a matrix for each of the two).
   glide='stereo=1 from_start=1 distance=0.1 max_crossed=0'
   gliding() { local -x EYES_CUT=60:1:0:60:120:3; run "$@"; }
-  same_glide() { PIXELS=2000 LEVELS=64 same "$1" "$2" 4; }
+  same_glide() { PIXELS=200 LEVELS=64 same "$1" "$2" 4; }
   gliding glide-beside none picture 200 0.1 eye
   gliding glide "$glide report=50" picture 200 0 eye
   same_glide glide glide-beside || bad "while the lens changes, the right eye isn't what a camera beside the left one sees"

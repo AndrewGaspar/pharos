@@ -48,11 +48,14 @@ int main(int count, char** files) {
   expect("the lens glides: 1 % longer", block(lens(fx * 1.01, fy * 1.01), now), View::main, fx * 1.01, fx);
   expect("a cut to a lens 3.6 times as long", block(lens(fx * 3.6, fy * 3.6), now, -5000), View::main, fx * 3.6, fx);
   expect("the map: its lens and its near plane beside the world's", block(lens(fx / 1.26, fy / 1.26, 0, 0, 1.5e-6, 5), now, -3000), View::main, fx / 1.26, fx);
+  expect("the map from far above: near 2 km, far 64.5 km", block(lens(fx / 1.26, fy / 1.26, 0, 0, .032, 2064), now, -3000), View::main, fx / 1.26, fx);
+  expect("the main view with ordinary depth, as 26 captured blocks have it", block(lens(fx * 1.01, fy * 1.01, 0, 0, -1.000002, -.1), lens(fx, fy, 0, 0, -1.000002, -.1)), View::main, fx * 1.01, fx);
   expect("a reflection: the same lens, elsewhere", block(now, now, -6200), View::main, fx, fx);  // as before: it's drawn as the main view is
   const auto main_of_others = lens(fx, fy, .0005, -.0004, -1.000002, -.1);  // as captured: in their blocks the main projection counts depth the other way
   expect("a lamp's shadow map, as captured", block(lens(.36397, .36397, 0, 0, -1.09375, -.65625), main_of_others, -6271), View::other);
   expect("a square shadow map with reversed depth", block(lens(1, 1), now, -6271), View::other);
   expect("a shadow map of the picture's shape", block(lens(fx * .5, fy * .5, 0, 0, -1.09375, -.65625), now, -6271), View::other);
+  expect("the same with the main projection as in shadow maps' blocks", block(lens(fx * .5, fy * .5, 0, 0, -1.09375, -.65625), main_of_others, -6271), View::other);
   expect("a picture of another shape, such as a portrait", block(lens(fy, fy), now, 5), View::other);
   expect("another shape by 1 %", block(lens(fx * 1.01, fy), now), View::other);
   expect("the sun's shadow map: no perspective", block({.02, 0, 0, 0, 0, .02, 0, 0, 0, 0, -.001, 0, 0, 0, 0, 1}, main_of_others, -6289), View::other);
