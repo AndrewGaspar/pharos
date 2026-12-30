@@ -2,11 +2,11 @@
 // thread of our own (anvil12_eyes_present.cpp). The game's own generator is kept off meanwhile (anvil12_eyes_framegen.cpp).
 //   guides   motion and depth, copied on both eyes' lists right after their DLSS
 //   camera   from the main view's constants, moved to each eye
-//   picture  the finished one, with both eyes side by side and the HUD in it: each half goes to its eye's generator, squeezed as the display gets it
+//   picture  the finished one, with both eyes side by side and the HUD in it: each half goes to its eye's generator, squeezed as the display gets it.
+//            With [fg] hudless=1 the generator gets the picture without the HUD (anvil12_eyes_hud.cpp), and we put the HUD over what it makes
 // If anything of this can't work, 3D goes on without generated frames, and the player is told.
 #include "ports/anvil12_eyes_present.h"
 
-#include <d3dcompiler.h>
 #include <nvsdk_ngx_defs_dlssg.h>
 
 #include <algorithm>
@@ -16,35 +16,19 @@
 #include "core/kept.h"
 #include "core/log.h"
 #include "dlss/ngx.h"
-#include "ports/anvil12_eyes_hook.h"
+#include "ports/anvil12_eyes_gpu.h"
 
 namespace anvil12::eyes::generate {
 namespace {
 using D = ID3D12Device;
 using L = ID3D12GraphicsCommandList;
 using Q = ID3D12CommandQueue;
-constexpr auto readable = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, writes = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
 std::atomic<bool> g_on{};
 std::atomic<unsigned> g_multiplier{}, g_hz{}, g_limit{};
+std::atomic<bool> g_hudless{}, g_nearer{};
 std::mutex g_status_lock;
 std::string g_status = "off";
-
-ComPtr<ID3D12Resource> texture(UINT w, UINT h, DXGI_FORMAT f, bool written, D3D12_RESOURCE_STATES state) {
-  D3D12_RESOURCE_DESC d{};
-  d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, d.Width = w, d.Height = h, d.DepthOrArraySize = d.MipLevels = 1, d.Format = f, d.SampleDesc.Count = 1;
-  if (written) d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-  const D3D12_HEAP_PROPERTIES where{D3D12_HEAP_TYPE_DEFAULT};
-  ComPtr<ID3D12Resource> r;
-  real<&D::CreateCommittedResource>(g_device.Get(), &where, D3D12_HEAP_FLAG_NONE, &d, state, nullptr, IID_PPV_ARGS(&r));
-  return r;
-}
-void change(L* list, std::initializer_list<ID3D12Resource*> all, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
-  D3D12_RESOURCE_BARRIER x[4]{};
-  UINT n = 0;
-  for (auto* r : all) x[n++].Transition = {r, 0, a, b};
-  real<&L::ResourceBarrier>(list, n, x);
-}
 
 // ---------------------------------------------------------------- guides
 // Motion as parts of the picture, towards the frame before. What the shift brings in from outside is far away and stands still.
@@ -84,7 +68,8 @@ struct View {
 struct Turn {  // of the views that one frame's two lists use. They aren't written anew before the GPU is done with them
   std::shared_ptr<Guides> guides;
   std::shared_ptr<std::atomic<bool>> sent;
-  UINT64 number{}, value{};  // value: of the session's fence, once the lists were sent
+  UINT64 number{}, value{};  // value: of the session's `fence`, once its picture was presented
+  ComPtr<ID3D12Fence> fence;
   float jitter[2]{};
   bool reset{}, jittered{}, inverted{};
   // As the frame was drawn: with the next one these can be others.
@@ -93,7 +78,10 @@ struct Turn {  // of the views that one frame's two lists use. They aren't writt
   UINT across{};
   double aside{};
   // As the lists were sent. By the time the picture is presented, from another thread perhaps, the game can have begun the next frame.
-  bool ready{}, viewed{};
+  bool ready{}, viewed{}, taken{};
+  bool unused{};  // sent for the left eye alone: no picture is made from it
+  std::shared_ptr<hud::Clean> clean;  // null: the HUD's pass didn't run, or `twice`
+  bool twice{};
   unsigned frame{};
   DWORD thread{};
   View view;
@@ -106,34 +94,22 @@ struct Converter {
   bool tried{};
   std::vector<std::shared_ptr<Guides>> sets;  // those that nobody else holds are free
   Turn all[turns];
+  struct {
+    ComPtr<ID3D12Fence> fence;
+    UINT64 value{};
+  } ran[turns];  // one for each turn, on the queue that its lists were sent to. It outlives what the turn holds
   UINT64 number{};
 };
 std::mutex g_guides_lock;
 auto& g_converter = aco::kept<Converter>();
 unsigned g_twice{};  // rises while the game sends DLSS more than once between two presents. With g_guides_lock
-UINT64 g_done{};  // of the session's fence, as last looked. With g_guides_lock
 
 bool open_converter() {
   auto& c = g_converter;
   if (std::exchange(c.tried, true)) return c.heap != nullptr;
-  const auto dll = LoadLibraryW(L"d3dcompiler_47.dll");
-  const auto compile = dll ? reinterpret_cast<decltype(&D3DCompile)>(GetProcAddress(dll, "D3DCompile")) : nullptr;
-  const auto encode = reinterpret_cast<decltype(&D3D12SerializeRootSignature)>(system_export("D3D12SerializeRootSignature"));
-  ComPtr<ID3DBlob> code, errors, bytes;
-  if (!compile || !encode || FAILED(compile(convert_code, sizeof(convert_code) - 1, "guides", nullptr, nullptr, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors)))
-    return ACO_LOG("eyes: the shader for motion and depth can't be compiled: %s", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no compiler"), false;
-  const D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, 2}};
-  D3D12_ROOT_PARAMETER p[2]{};
-  p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, p[0].DescriptorTable = {2, ranges};
-  p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, p[1].Constants = {0, 0, sizeof(Constants) / 4};
-  const D3D12_ROOT_SIGNATURE_DESC signature{2, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
   auto* dev = g_device.Get();
-  if (FAILED(encode(&signature, D3D_ROOT_SIGNATURE_VERSION_1_0, &bytes, nullptr)) || FAILED(real<&D::CreateRootSignature>(dev, 0u, bytes->GetBufferPointer(), bytes->GetBufferSize(), IID_PPV_ARGS(&c.root))))
-    return false;
-  D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
-  d.pRootSignature = c.root.Get(), d.CS = {code->GetBufferPointer(), code->GetBufferSize()};
   const D3D12_DESCRIPTOR_HEAP_DESC h{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, turns * views, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-  return SUCCEEDED(real<&D::CreateComputePipelineState>(dev, &d, IID_PPV_ARGS(&c.state))) && SUCCEEDED(real<&D::CreateDescriptorHeap>(dev, &h, IID_PPV_ARGS(&c.heap)));
+  return (c.root = compute_root(2, 2, sizeof(Constants) / 4)) && (c.state = compute_pipeline(convert_code, "motion and depth", c.root.Get())) && SUCCEEDED(real<&D::CreateDescriptorHeap>(dev, &h, IID_PPV_ARGS(&c.heap)));
 }
 DXGI_FORMAT read_as(DXGI_FORMAT f) {  // depth and motion textures are often made without a type
   switch (f) {
@@ -147,10 +123,20 @@ DXGI_FORMAT read_as(DXGI_FORMAT f) {  // depth and motion textures are often mad
     default: return f;
   }
 }
+bool passed(ID3D12Fence* fence, UINT64 value) {
+  const UINT64 now = fence ? fence->GetCompletedValue() : 0;
+  return value && now != ~0ull && now >= value;
+}
+// The card is done with a turn's lists, and with ours that read what they made. Each by its own fence: DLSS can run on another queue than the swapchain's, and
+// another swapchain brings another session, whose fence begins at 0.
+bool finished(const Turn& t) {
+  const auto& ran = g_converter.ran[&t - g_converter.all];
+  return t.ready && passed(ran.fence.Get(), ran.value) && (t.unused || passed(t.fence.Get(), t.value));
+}
 Turn* free_turn() {
   for (auto& t : g_converter.all) {
     const bool dropped = t.sent && !*t.sent && t.sent.use_count() == 1;  // its list was begun again without being sent
-    if (!t.sent || dropped || (t.value && t.value <= g_done)) return &t;
+    if (!t.sent || dropped || finished(t)) return &t;
   }
   return nullptr;
 }
@@ -208,6 +194,39 @@ bool tell(const View& v, const M& lens_before, double aside, double shift, bool 
   return std::all_of(out.to_before, out.to_before + 16, [](float x) { return std::isfinite(x); });
 }
 
+// ---------------------------------------------------------------- the HUD
+// What the generator made of the picture without the HUD gets the HUD of a drawn picture. That one is `drawn`: the finished picture, so where the HUD covers
+// all it stays to the bit. Where there is none, the generated picture stays to the bit. Between the two only the change of the scene behind is added.
+// What the game drew after its HUD's pass, and our pointer, is in `drawn` alone: there `drawn` differs from what that pass left (`layer`), and is shown as it is.
+constexpr char overlay_code[] = R"(
+Texture2D<float4> generated : register(t0);
+Texture2D<float4> without : register(t1);
+Texture2D<float4> layer : register(t2);
+Texture2D<float4> drawn : register(t3);
+RWTexture2D<float4> result : register(u0);
+cbuffer Constants : register(b0) { uint blind; }
+float most(float3 v) { return max(v.x, max(v.y, v.z)) * 255; }
+[numthreads(8, 8, 1)] void main(uint2 at : SV_DispatchThreadID) {
+  int3 p = int3(at, 0);
+  float4 g = generated.Load(p), w = without.Load(p), l = layer.Load(p), d = drawn.Load(p);
+  float later = blind ? 0 : most(abs(d.rgb - l.rgb));  // two roundings can make 1
+  if (l.a == 0 && later < 1.6 && most(abs(d.rgb - w.rgb)) < 1.6) { result[at] = g; return; }
+  float3 over = d.rgb + (1 - l.a) * (g.rgb - w.rgb);
+  result[at] = float4(lerp(saturate(over), d.rgb, saturate((later - 1.6) / 12)), d.a);
+})";
+constexpr UINT overlay_views = 5;
+struct Overlay {
+  ComPtr<ID3D12RootSignature> root;
+  ComPtr<ID3D12PipelineState> state;
+  ComPtr<ID3D12DescriptorHeap> heap;
+  bool tried{};
+  bool open(UINT places) {
+    if (std::exchange(tried, true)) return heap != nullptr;
+    const D3D12_DESCRIPTOR_HEAP_DESC h{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, places * overlay_views, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    return (root = compute_root(4, 1, 1)) && (state = compute_pipeline(overlay_code, "the HUD over generated pictures", root.Get())) && SUCCEEDED(real<&D::CreateDescriptorHeap>(g_device.Get(), &h, IID_PPV_ARGS(&heap)));
+  }
+};
+
 // ---------------------------------------------------------------- the generators
 struct Shape {
   UINT width{}, height{};  // of one eye
@@ -223,7 +242,9 @@ struct Session {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<L> list;
     std::shared_ptr<Guides> guides;
+    std::shared_ptr<hud::Clean> clean[2];  // the last frame's and this one's
     UINT64 value{};
+    void let_go() { guides.reset(), clean[0].reset(), clean[1].reset(); }
   };
   std::array<Slot, 8> slots;
   size_t slot{};
@@ -233,6 +254,12 @@ struct Session {
     ComPtr<ID3D12Resource> drawn[2], made[Presenter::most][2];  // of the picture's left and right half
   };
   std::array<Set, 2> sets;
+  // The way without the HUD: the generator's own pictures, before the HUD goes over them, for both eyes; and the drawn picture before this one.
+  ComPtr<ID3D12Resource> bare[2];
+  std::shared_ptr<hud::Clean> clean_before;
+  bool hudless{}, no_overlay{};
+  unsigned caught{}, settling{};  // frames in a row that have a picture without the HUD; how many of the first ones are left, in which it is taken up at once
+  static Overlay& overlay() { static auto& o = aco::kept<Overlay>(); return o; }
   NVSDK_NGX_Handle* features[2]{};  // of the left and the right eye
   NVSDK_NGX_Parameter* params[2]{};
   Shape shape;
@@ -268,7 +295,7 @@ struct Session {
   L* begin() {
     auto& s = slots[slot = (slot + 1) % slots.size()];
     if (!reached(s.value, 2000) || FAILED(real<&ID3D12CommandAllocator::Reset>(s.allocator.Get())) || FAILED(real<&L::Reset>(s.list.Get(), s.allocator.Get(), nullptr))) return nullptr;
-    s.guides.reset();
+    s.let_go();
     return s.list.Get();
   }
   UINT64 submit() {  // 0: it failed
@@ -289,8 +316,9 @@ struct Session {
       for (auto& p : params)
         if (p) ngx->destroy(std::exchange(p, nullptr));
     }
-    for (auto& s : slots) s.guides.reset();
+    for (auto& s : slots) s.let_go();
     sets = {}, shape = {}, continued = false;
+    bare[0].Reset(), bare[1].Reset(), clean_before.reset(), hudless = false;
     return true;
   }
   void fail(const char* player, const char* why) {
@@ -310,7 +338,7 @@ struct Session {
       if (NVSDK_NGX_FAILED(ngx->allocate(&p)) || !p) return fail("off: DLSS Frame Generation didn't start", "no parameters"), false;
     for (auto& s : sets)
       for (int half = 0; half < 2; ++half) {
-        bool all = (s.drawn[half] = texture(wanted.width, wanted.height, wanted.format, false, readable)) != nullptr;
+        bool all = (s.drawn[half] = texture(wanted.width, wanted.height, wanted.format, false, Presenter::drawn_rest)) != nullptr;
         for (UINT k = 0; k < wanted.more && all; ++k) all = (s.made[k][half] = texture(wanted.width, wanted.height, wanted.format, true, writes)) != nullptr;
         if (!all) return sets = {}, fail("off: too little memory for generated frames", "no memory for the pictures"), false;
       }
@@ -393,30 +421,58 @@ struct Session {
     const Turn *oldest{}, *newest{};
     unsigned n = 0;
     for (auto& t : g_converter.all)
-      if (t.ready && t.number > taken) ++n, oldest = !oldest || t.number < oldest->number ? &t : oldest, newest = !newest || t.number > newest->number ? &t : newest;
+      if (t.ready && !t.taken) ++n, oldest = !oldest || t.number < oldest->number ? &t : oldest, newest = !newest || t.number > newest->number ? &t : newest;
     const bool own = n && newest->thread == GetCurrentThreadId();
     several = n > (own ? 1 : 2) || (n && g_twice > 2);
     const Turn* best = several || own ? newest : oldest;
     if (!best) return false;
-    out = *best, taken = best->number;
+    taken = best->number;
+    for (auto& t : g_converter.all) t.taken |= t.ready && t.number <= taken;
+    out = *best;
     return true;
   }
   void sent_turns() {  // the fence's next value tells when the GPU has done with this frame's views. After all of the frame's lists
     bool any = false;
     std::lock_guard guard(g_guides_lock);
-    const auto over = [&](const Turn& t) { return t.ready && t.number <= taken && !t.value; };  // one that waits for its present stays
+    const auto over = [&](const Turn& t) { return t.taken && !t.unused && !t.value; };  // one that waits for its present stays
     for (auto& t : g_converter.all) any |= over(t);
     if (any && SUCCEEDED(queue->Signal(fence.Get(), value + 1))) {
       ++value;
       for (auto& t : g_converter.all)
-        if (over(t)) t.value = value;
+        if (over(t)) t.value = value, t.fence = fence;
     }
-    g_done = fence->GetCompletedValue();
-    if (g_done == ~0ull) g_done = 0;
     for (auto& t : g_converter.all)
-      if (t.value && t.value <= g_done) t.guides.reset();
+      if (finished(t)) t.guides.reset(), t.clean.reset();
     for (auto& s : slots)  // at 2x eight of them are eight frames
-      if (s.value <= g_done) s.guides.reset();
+      if (passed(fence.Get(), s.value)) s.let_go();
+  }
+
+  bool ready_overlay() {
+    if (bare[0] && bare[1]) return true;
+    const bool ok = overlay().open(UINT(slots.size()) * 2) && (bare[0] = texture(shape.width, shape.height, shape.format, true, writes)) && (bare[1] = texture(shape.width, shape.height, shape.format, true, writes));
+    if (!ok) no_overlay = true, bare[0].Reset(), bare[1].Reset(), ACO_LOG("eyes: the HUD can't be put over generated pictures: they move the HUD too");
+    return ok;
+  }
+  // The HUD of `drawn`, which `clean` belongs to, over what the generator has just made of both eyes.
+  void cover(L* list, const hud::Clean& clean, ID3D12Resource* const (&drawn)[2], ID3D12Resource* const (&made)[2]) {
+    auto& o = overlay();
+    auto* dev = g_device.Get();
+    const UINT step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    ID3D12DescriptorHeap* heaps[] = {o.heap.Get()};
+    change(list, {bare[0].Get(), bare[1].Get()}, writes, readable);
+    real<&L::SetDescriptorHeaps>(list, 1u, heaps), real<&L::SetComputeRootSignature>(list, o.root.Get()), real<&L::SetPipelineState>(list, o.state.Get());
+    const UINT blind = g_set.fault == Settings::quads;
+    real<&L::SetComputeRoot32BitConstants>(list, 1u, 1u, &blind, 0u);
+    for (UINT eye = 0; eye < 2; ++eye) {
+      const UINT64 at = (UINT64(slot) * 2 + eye) * overlay_views * step;
+      const auto cpu = [&](UINT i) { return D3D12_CPU_DESCRIPTOR_HANDLE{SIZE_T(o.heap->GetCPUDescriptorHandleForHeapStart().ptr + at + i * step)}; };
+      ID3D12Resource* all[] = {bare[eye].Get(), clean.without[eye].Get(), clean.layer[eye].Get(), drawn[eye]};
+      for (UINT i = 0; i < 4; ++i) real<&D::CreateShaderResourceView>(dev, all[i], nullptr, cpu(i));
+      real<&D::CreateUnorderedAccessView>(dev, made[eye], nullptr, nullptr, cpu(4));
+      real<&L::SetComputeRootDescriptorTable>(list, 0u, D3D12_GPU_DESCRIPTOR_HANDLE{o.heap->GetGPUDescriptorHandleForHeapStart().ptr + at});
+      real<&L::Dispatch>(list, (shape.width + 7) / 8, (shape.height + 7) / 8, 1u);
+    }
+    change(list, {bare[0].Get(), bare[1].Get()}, readable, writes);
   }
 
   // Null: this frame's pictures are on their way to the present thread. Else why not, for the player; "": only for now.
@@ -440,7 +496,20 @@ struct Session {
     const unsigned more = std::min(multiplier - 1, most());
     if (!prepare({UINT(d.Width) / 2, d.Height, d.Format, t.guides->width, t.guides->height, more})) return failed ? failed : "";
     if (!presenter->join(1)) return "";  // the display doesn't keep up
-    const bool reset = !continued || several || t.reset || t.moves != moves || pair.swapped != swapped || t.by != shift;
+    bool reset = !continued || several || t.reset || t.moves != moves || pair.swapped != swapped || t.by != shift;
+    // With one way the generator's history has the HUD, with the other it hasn't: it begins anew, and that frame shows the drawn picture alone. A pass
+    // that is missing now and then, as in a cutscene, must not do that again and again.
+    if (!continued) settling = 4;
+    const bool clean = g_hudless && !no_overlay && t.clean && !t.twice && t.clean->width == shape.width && t.clean->height == shape.height && t.clean->format == shape.format;
+    if (t.clean && !t.twice && !clean && g_hudless && !no_overlay) EYES_NOTE("the HUD's pass draws another size or format than the window's: generated pictures move the HUD too");
+    caught = clean ? caught + 1 : 0;
+    const bool way = clean && (hudless || reset || settling || caught >= 10) && ready_overlay();
+    if (settling) --settling;
+    if (way != hudless) {
+      hudless = way, reset = true;
+      static unsigned said;
+      if (said++ < 20) ACO_LOG("eyes: frame %u: generated pictures are made %s the HUD", g_frame.load(), way ? "without" : "with");
+    }
     moves = t.moves, swapped = pair.swapped, shift = t.by;
     begun = reset ? begun + 1 : 0;
     if (begun == 60) ACO_LOG("eyes: the history has begun anew 60 frames in a row%s: nothing is generated", several ? ", because more than one frame's motion is there at each present" : "");
@@ -454,21 +523,25 @@ struct Session {
     presenter->guard(s);
     auto* list = begin();
     if (!list) return "";
-    slots[slot].guides = t.guides;
+    const auto hold = [&] {
+      slots[slot].guides = t.guides;
+      if (hudless) slots[slot].clean[0] = clean_before, slots[slot].clean[1] = t.clean;
+    };
+    hold();
     Presenter::Job job;
     job.stamp = presenter->stamp_slot();
     presenter->stamp(list, job.stamp, 0);
     constexpr auto rest = D3D12_RESOURCE_STATE_PRESENT, from = D3D12_RESOURCE_STATE_COPY_SOURCE, to = D3D12_RESOURCE_STATE_COPY_DEST;
-    change(list, {picture}, rest, from), change(list, {set.drawn[0].Get(), set.drawn[1].Get()}, readable, to);
+    change(list, {picture}, rest, from), change(list, {set.drawn[0].Get(), set.drawn[1].Get()}, Presenter::drawn_rest, to);
     for (UINT half = 0; half < 2; ++half) {
       const D3D12_TEXTURE_COPY_LOCATION target{set.drawn[half].Get()}, source{picture};
       const D3D12_BOX box{half * shape.width, 0, 0, (half + 1) * shape.width, shape.height, 1};
       real<&L::CopyTextureRegion>(list, &target, 0u, 0u, 0u, &source, &box);
     }
-    change(list, {picture}, from, rest), change(list, {set.drawn[0].Get(), set.drawn[1].Get()}, to, readable);
+    change(list, {picture}, from, rest), change(list, {set.drawn[0].Get(), set.drawn[1].Get()}, to, Presenter::drawn_rest);
     ++id;
     const auto half_of = [&](int eye) { return pair.swapped ? 1 - eye : eye; };
-    for (int eye = 0; eye < 2; ++eye) parameters(eye, set.drawn[half_of(eye)].Get(), t, told[eye], more, reset);
+    for (int eye = 0; eye < 2; ++eye) parameters(eye, hudless ? t.clean->without[eye].Get() : set.drawn[half_of(eye)].Get(), t, told[eye], more, reset);
     const auto* ngx = dlss::calls();
     unsigned done = 0;
     for (unsigned k = 0; k < more; ++k) {
@@ -477,9 +550,16 @@ struct Session {
       const auto mine = dlss::turn();
       for (int eye = 0; eye < 2 && !NVSDK_NGX_FAILED(result); ++eye) {  // both on one list: a pair is shown as a whole or not at all
         aco::ngx::Params p(params[eye]);
-        auto* made = set.made[k][half_of(eye)].Get();
+        auto* made = hudless ? bare[eye].Get() : set.made[k][half_of(eye)].Get();
         p.set(NVSDK_NGX_DLSSG_Parameter_MultiFrameIndex, k + 1), p.set(NVSDK_NGX_DLSSG_Parameter_OutputInterpolated, made);
         result = ngx->evaluate(list, features[g_set.fault == Settings::history ? 0 : eye], params[eye], nullptr);
+      }
+      if (hudless && !NVSDK_NGX_FAILED(result)) {
+        // Of the two drawn pictures that this one lies between, the newer one's HUD, or the nearer one's. In the middle: the newer.
+        const bool older = g_nearer && !reset && clean_before && 2 * (k + 1) < more + 1;
+        ID3D12Resource* made[2] = {set.made[k][half_of(0)].Get(), set.made[k][half_of(1)].Get()};
+        ID3D12Resource* drawn[2] = {sets[older ? s ^ 1 : s].drawn[half_of(0)].Get(), sets[older ? s ^ 1 : s].drawn[half_of(1)].Get()};
+        cover(list, older ? *clean_before : *t.clean, drawn, made);
       }
       if (!k) presenter->stamp(list, job.stamp, 1);
       job.ready[k] = submit();  // a list that was begun has to be sent, also after a failure: it holds the copies
@@ -492,7 +572,7 @@ struct Session {
       ++done;
       if (k + 1 < more) {
         if (!(list = begin())) break;
-        slots[slot].guides = t.guides;
+        hold();
       }
     }
     if (!value) return failed ? failed : "";
@@ -501,6 +581,7 @@ struct Session {
     job.sync = sync, job.flags = flags, job.set = s, job.frame = ++frames, job.continued = continued;
     job.count = reset ? 0 : done, job.multiplier = done + 1;  // after a reset the first ones only begin the history
     continued = !failed && done == more;
+    clean_before = hudless ? t.clean : nullptr;
     presenter->enqueue(job);
     if (frames <= 2 || reset)
       ACO_LOG("eyes: frame %u: generating %u for each frame, from #%llu%s; jitter %.3f %.3f, moved %d of %u, at %.2f %.2f %.2f", g_frame.load(), more, (unsigned long long)frames, reset ? ", the history begins" : "",
@@ -555,6 +636,7 @@ struct Session {
     static bool was_on;
     if (const bool on = g_on; std::exchange(was_on, on) != on && on) failed = nullptr;  // off and on again: another try
     const char* reason = generate(sync, flags, multiplier);
+    hud::want(g_hudless && !no_overlay && !(reason && *reason));
     sent_turns();
     HRESULT result;
     if (reason) {
@@ -608,7 +690,8 @@ ULONG WINAPI release(IUnknown* chain) {
 void want(const Wish& wish) {
   const bool on = wish.on;
   if (g_set.generate && g_on != on) ACO_LOG("eyes: frame generation in 3D is switched %s", on ? "on" : "off");
-  g_on = on, g_multiplier = wish.multiplier, g_hz = std::min(wish.hz, 1000u);
+  g_on = on, g_multiplier = wish.multiplier, g_hz = std::min(wish.hz, 1000u), g_hudless = on && wish.hudless, g_nearer = wish.nearer;
+  if (!g_hudless) hud::want(false);
 }
 HRESULT chain_made(IUnknown* queue, IDXGISwapChain** out, const std::function<HRESULT(IUnknown*)>& make) {
   static thread_local bool inside;  // one of these calls can go through the other
@@ -660,15 +743,39 @@ void camera(const float* block) {
   g_view = v, g_viewed = true;
 }
 
-void sent() {
+void sent(Q* queue, bool both) {
   std::scoped_lock guard(g_guides_lock, g_camera_lock);
   for (auto& t : g_converter.all)
     if (t.sent && *t.sent && !t.ready) {
+      auto& ran = g_converter.ran[&t - g_converter.all];
+      if (SUCCEEDED(queue->Signal(ran.fence.Get(), ran.value + 1))) ++ran.value;
+      if (!both) {
+        t.ready = t.taken = t.unused = true;
+        continue;
+      }
       static unsigned last;
       t.viewed = g_viewed, t.view = g_view, t.frame = g_frame, t.thread = GetCurrentThreadId(), t.ready = true;
       if (std::exchange(last, t.frame) == t.frame) g_twice = std::min(g_twice + 2, 100u);
       else if (g_twice) --g_twice;
     }
+}
+
+// The newest frame whose DLSS was sent: the HUD's pass comes after it, and before the next one's. That needs one queue.
+bool caught(Q* queue, const std::shared_ptr<hud::Clean>& clean) {
+  const auto s = session(nullptr);
+  if (!s || s->queue.Get() != queue) return false;
+  std::lock_guard guard(g_guides_lock);
+  Turn* newest{};
+  for (auto& t : g_converter.all)
+    if (t.ready && (!newest || t.number > newest->number)) newest = &t;
+  if (!newest || newest->taken || g_frame - newest->frame > 1) return false;
+  if (newest->clean || newest->twice) {
+    EYES_NOTE("the HUD's pass runs twice in a frame: generated pictures move the HUD too");
+    newest->twice = true;  // `clean` stays until the frame is done: its lists run
+    return false;
+  }
+  newest->clean = clean;
+  return true;
 }
 
 void guides(L* left, L* right, const NVSDK_NGX_Parameter* params, int flags, int by, UINT width, bool reset) {
@@ -721,7 +828,10 @@ void guides(L* left, L* right, const NVSDK_NGX_Parameter* params, int flags, int
   }
   auto* t = free_turn();
   if (!t) return EYES_NOTE("the card is %u frames behind: one goes without generated pictures", turns);
-  *t = {*free, std::make_shared<std::atomic<bool>>(false), ++all.number};
+  auto& ran = all.ran[t - all.all];
+  if (!ran.fence && FAILED(g_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&ran.fence)))) return EYES_NOTE("no fence for motion and depth: no frames are generated");
+  *t = {};
+  t->guides = *free, t->sent = std::make_shared<std::atomic<bool>>(false), t->number = ++all.number;
   t->jitter[0] = part(NVSDK_NGX_Parameter_Jitter_Offset_X, 0), t->jitter[1] = part(NVSDK_NGX_Parameter_Jitter_Offset_Y, 0);
   t->moves = moves_changed(), t->by = by, t->across = width, t->aside = moving().distance;
   t->reset = reset, t->jittered = flags & NVSDK_NGX_DLSS_Feature_Flags_MVJittered, t->inverted = inverted;
@@ -746,7 +856,7 @@ void guides(L* left, L* right, const NVSDK_NGX_Parameter* params, int flags, int
     real<&L::Dispatch>(list, (c.size[0] + 7) / 8, (c.size[1] + 7) / 8, 1u);
     change(list, {m, z}, writes, readable);
   }
-  sends(left, t->sent);
+  sends_turn(left, t->sent);
 }
 
 bool resizing(IDXGISwapChain* chain) {
@@ -777,8 +887,8 @@ UINT64 needed() {
   const auto s = g_set.generate && g_on ? session(nullptr) : nullptr;
   DXGI_SWAP_CHAIN_DESC d{};
   if (!s || FAILED(s->chain->GetDesc(&d))) return 0;
-  // Two sets of up to four pictures, four of motion and depth of both eyes (at most: they have the size that the game draws); and NVIDIA's own part: its guide (Streamline 2.11.1) gives 725 MB at 3840x2160, 272 at 1920x1080.
-  return UINT64(d.BufferDesc.Width) * d.BufferDesc.Height * (2 * 4 * 4 + 4 * 2 * 8 + 130);
+  // Two sets of up to four pictures, four of motion and depth of both eyes (at most: they have the size that the game draws), with the HUD apart two more pictures, and about four without it, each with the picture that it was taken from; and NVIDIA's own part: its guide (Streamline 2.11.1) gives 725 MB at 3840x2160, 272 at 1920x1080.
+  return UINT64(d.BufferDesc.Width) * d.BufferDesc.Height * (2 * 4 * 4 + 4 * 2 * 8 + 130 + (g_hudless ? 2 * 4 + 4 * 8 : 0));
 }
 bool settled() {
   const auto s = session(nullptr);
@@ -787,10 +897,10 @@ bool settled() {
 void give_back() {
   Alone alone(nullptr);
   g_limit = 0;
-  const auto s = session(nullptr);
-  if (!s) return;
-  if (!s->give_back()) return ACO_LOG("eyes: what the generated frames need stays: the card isn't done with it");
-  s->failed = nullptr;
+  if (const auto s = session(nullptr)) {
+    if (!s->give_back()) return ACO_LOG("eyes: what the generated frames need stays: the card isn't done with it");
+    s->failed = nullptr;
+  }
   std::lock_guard guard(g_guides_lock);  // the GPU is idle, and no list with 3D is left
   for (auto& t : g_converter.all) t = {};
   g_converter.sets.clear(), g_twice = 0;

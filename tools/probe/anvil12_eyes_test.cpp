@@ -268,7 +268,7 @@ void start(bool many_tables) {  // many_tables: four with constants for each dra
   CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
   visible = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, tables * table, true);
   staging = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 32 * table, false);
-  rtvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8, false), dsvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
+  rtvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 11, false), dsvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
   step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   // EYES_HEAPS=N: a depth view whose handle lies among those of another heap. With vkd3d-proton that happens by chance, with small heaps beside larger
   // ones; each N tries it with others. No more than 14 large ones: each takes 120 MB on lavapipe whatever its size, and as much for the right eye (measured).
@@ -319,7 +319,7 @@ Frame camera_at(UINT frame) {
   return {at(int(frame)), at(int(frame) - 1), .001 * (frame % 3), -.0007 * (frame % 2)};
 }
 
-// EYES_SCRIPT="60:stereo=0 120:stereo=1": what to write to the base's settings in which frame.
+// EYES_SCRIPT="60:stereo=0 120:fg.multiplier=3": what to write to the base's settings in which frame, in [eyes] or the section before the point.
 void script(UINT frame) {
   static const std::string all = getenv("EYES_SCRIPT") ? getenv("EYES_SCRIPT") : "";
   for (size_t at = 0; at < all.size();) {
@@ -330,7 +330,9 @@ void script(UINT frame) {
       char file[MAX_PATH]{};
       GetModuleFileNameA(nullptr, file, MAX_PATH);
       strcpy(strrchr(file, '\\') + 1, getenv("EYES_INI") ? getenv("EYES_INI") : "anvil12-eyes.ini");
-      WritePrivateProfileStringA("eyes", step.substr(colon + 1, equals - colon - 1).c_str(), step.substr(equals + 1).c_str(), file);
+      const auto name = step.substr(colon + 1, equals - colon - 1);
+      const auto point = name.find('.');
+      WritePrivateProfileStringA(point == name.npos ? "eyes" : name.substr(0, point).c_str(), name.substr(point == name.npos ? 0 : point + 1).c_str(), step.substr(equals + 1).c_str(), file);
     }
     at = end + 1;
   }
@@ -341,7 +343,7 @@ void script(UINT frame) {
 void flip(UINT frame) {
   char file[MAX_PATH]{};
   GetModuleFileNameA(nullptr, file, MAX_PATH);
-  strcpy(strrchr(file, '\\') + 1, "anvil12-eyes.ini");
+  strcpy(strrchr(file, '\\') + 1, getenv("EYES_INI") ? getenv("EYES_INI") : "anvil12-eyes.ini");
   const std::string next = std::string(file) + ".new";
   FILE* f = fopen(next.c_str(), "wb");
   fprintf(f, "[eyes]\r\nenabled=1\r\nstereo=1\r\nfrom_start=1\r\n%s\r\n", frame / 16 % 2 ? "distance=0.05\r\ngroups=main" : "distance=0.1\r\ngroups=main,own");
@@ -443,7 +445,7 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateQueryHeap(&qh, IID_PPV_ARGS(&visibility)));
 
   // Views: written once to a heap of the CPU's, copied into the shader's for every pass.
-  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, kinds };
+  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, kinds };
   const auto srv = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT64 first, UINT n) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};
     d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -551,6 +553,23 @@ int picture(UINT frames, double stand, const char* file) {
       uavs(scrap_table + s, 1, scrap[s].Get(), 0, 64);
       srv(drop_table + s, 1, particles[s].Get(), 16, before_them[s], drop_count), srv(drop_table + s, 3, lights_of[s].Get(), 4, 0, drop_count);
     }
+  }
+
+  // EYES_HUD=1: a HUD in a picture of its own, a compute pass that puts it over the scene, as Resynced's, and four small quads drawn into the window after that.
+  // 2: the same passes with nothing in the HUD and no quads. 3: as 1, but neither pass nor HUD nor quads in frames 80 to 109. 4: as 1, and from frame 80 on a
+  // view of the pass is written anew after it was recorded. 5: as 1, and the pass runs twice in frames 80 to 109.
+  const int hud = getenv("EYES_HUD") ? atoi(getenv("EYES_HUD")) : 0;
+  ComPtr<ID3D12Resource> hud_layer, hud_scene, hud_final;
+  ComPtr<ID3D12PipelineState> compose, stamp;
+  D3D12_CPU_DESCRIPTOR_HANDLE hud_views[3]{};  // of the HUD, the result, and the window's picture
+  if (hud) {
+    compose = compute("compose"), stamp = compute("stamp");
+    const auto plain = [&](D3D12_RESOURCE_FLAGS f, D3D12_RESOURCE_STATES s) { return committed(def, texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, f), s); };
+    hud_layer = plain(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET), hud_scene = plain(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST);  // as a scene is: without the flag only the left eye's would arrive in it
+    hud_final = plain(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, uav);
+    for (UINT i = 0; i < 3; ++i) hud_views[i] = {rtv.ptr + SIZE_T(8 + i) * dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)};
+    dev->CreateRenderTargetView(hud_layer.Get(), nullptr, hud_views[0]), dev->CreateRenderTargetView(hud_final.Get(), nullptr, hud_views[1]);
+    srv(hud_table, 0, hud_layer.Get(), 0, 0, 0), srv(hud_table, 1, hud_scene.Get(), 0, 0, 0), srv(hud_table, 2, hud_scene.Get(), 0, 0, 0), uavs(hud_table, 0, hud_final.Get(), 0, 0);
   }
 
   // EYES_DLSS=N: from frame N on the picture goes through "DLSS" (anvil12_ngx_standin.cpp), called as Streamline calls the driver's.
@@ -725,6 +744,11 @@ int picture(UINT frames, double stand, const char* file) {
   // frames N and N + 30: the base makes copies of them and starts the right eye again.
   const auto number = [](const char* name) { return getenv(name) ? UINT(atoi(getenv(name))) : 0u; };
   const UINT resizes = number("EYES_RESIZE"), news = number("EYES_NEW"), drops = number("EYES_DROP");
+  // EYES_AHEAD=N: before the present of frame N the game already records a list with a new DLSS, and submits it after that present. With EYES_NEW=N the right
+  // eye goes in between, so the list runs for the left one alone. From the next frame on the game uses that DLSS.
+  const UINT ahead = number("EYES_AHEAD");
+  ComPtr<ID3D12CommandAllocator> ahead_memory;
+  ComPtr<L> ahead_list;
   auto alive = module ? reinterpret_cast<UINT(WINAPI*)()>(GetProcAddress(module, "EyesScratches")) : nullptr;
   UINT resized = 0, kept_pictures = 0;
   std::vector<ComPtr<ID3D12Resource>> fresh;
@@ -831,7 +855,8 @@ int picture(UINT frames, double stand, const char* file) {
       ++resized;
     }
     // EYES_ANEW=N: another swapchain, and with EYES_CARRY another queue of the generator's, as Resynced does it when its generator is switched (captured).
-    if (frame && frame == number("EYES_ANEW")) {
+    // EYES_ANEWS=K: K times, twelve frames apart.
+    if (const UINT anew = number("EYES_ANEW"); anew && frame >= anew && (frame - anew) % 12 == 0 && (frame - anew) / 12 < std::max(number("EYES_ANEWS"), 1u)) {
       if (carry.thread.joinable()) carry.thread.join();
       for (UINT i = 1; i < in_flight; ++i) settled(frame - i);
       if (carrier)
@@ -888,6 +913,7 @@ int picture(UINT frames, double stand, const char* file) {
     // Read far behind the rows that move.
     own[120] = frozen ? .5f : float(frame % 5) / 4, reinterpret_cast<float*>(mapped + at)[1200] = frozen ? .5f : float(frame % 3) / 2;
     const UINT loops = frozen ? 40 : 40 + frame % 7;
+    own[124] = 1;  // brightness, for `compose`
     memcpy(own, &loops, 4);
     for (int i = 0; i < 3; ++i) own[12 + i] = own[16 + i] = float(here.eye[i]), own[20 + i] = float(there.eye[i]);
     // Rows 8 to 11, which no shader reads: found as a clip-to-world matrix whose far point is the eye, times so much that a step of the
@@ -1233,7 +1259,10 @@ int picture(UINT frames, double stand, const char* file) {
     const auto size = screen->GetDesc();
     const D3D12_TEXTURE_COPY_LOCATION whole{screen.Get()}, picture{colour.Get()};
     const D3D12_BOX box{0, 0, 0, UINT(size.Width), size.Height, 1};
-    l->CopyTextureRegion(&whole, 0, 0, 0, &picture, &box);
+    const bool composes = hud && !(hud == 3 && frame >= 80 && frame < 110);
+    const D3D12_TEXTURE_COPY_LOCATION before_hud{hud_scene.Get()};
+    if (composes) l->CopyResource(hud_scene.Get(), colour.Get());
+    else l->CopyTextureRegion(&whole, 0, 0, 0, &picture, &box);
     if (generated) {  // three numbers with a period of 16 frames, so that what lies between two of them is known; black below
       const UINT64 place_of = UINT64(frame % 16) * number_pitch * number_h;
       const UINT text = (frame % 16) << 4 | (frame + 8) % 16 << 12 | (frame + 4) % 16 << 20;
@@ -1241,7 +1270,38 @@ int picture(UINT frames, double stand, const char* file) {
         for (UINT x = 0; x < number_w; ++x) reinterpret_cast<UINT*>(number_at + place_of + y * number_pitch)[x] = 0xff000000 | (y < 32 ? text : 0);
       D3D12_TEXTURE_COPY_LOCATION f{numbers.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
       f.PlacedFootprint = {place_of, {DXGI_FORMAT_R8G8B8A8_UNORM, number_w, number_h, 1, number_pitch}};
-      l->CopyTextureRegion(&whole, 0, 0, 0, &f, nullptr);
+      l->CopyTextureRegion(composes ? &before_hud : &whole, 0, 0, 0, &f, nullptr);
+    }
+    if (composes) {
+      const auto rect = [&](UINT view, std::array<float, 4> colour, LONG x, LONG y, LONG w, LONG h) {
+        const D3D12_RECT r{x, y, x + w, y + h};
+        l->ClearRenderTargetView(hud_views[view], colour.data(), 1, &r);
+      };
+      constexpr float nothing[4]{};
+      l->ClearRenderTargetView(hud_views[0], nothing, 0, nullptr);
+      if (hud != 2) {
+        rect(0, {1, 0, 0, 1}, 300 + frame % 8 * 8, 52, 20, 10);
+        rect(0, {.25f, .1f, .05f, .5f}, 200, 210, 80, 20), rect(0, {.2f, .2f, .1f, 0}, 320, 210, 80, 20), rect(0, {1, .5f, 0, 1}, 440, 210, 40, 20);
+      }
+      change(l, hud_layer.Get(), target, read), change(l, hud_scene.Get(), to, read);
+      const UINT numbers_of[4]{1, frame % 16 * 16};
+      l->SetComputeRoot32BitConstants(1, 4, numbers_of, 0), l->SetGraphicsRootDescriptorTable(0, shown(base + hud_table));
+      dispatch(l, compose.Get(), hud_table, W / 8, H / 8), done_writing(l);
+      if (hud == 5 && frame >= 80 && frame < 110) l->Dispatch(W / 8, H / 8, 1), done_writing(l);
+      l->SetPipelineState(stamp.Get()), l->Dispatch(1, 1, 1);  // nothing is bound again: not here, and not for the draw
+      change(l, hud_final.Get(), uav, target);
+      const D3D12_VIEWPORT v{616, 60, 16, 16, 0, 1};
+      l->OMSetRenderTargets(1, &hud_views[1], FALSE, nullptr), l->RSSetViewports(1, &v), l->SetPipelineState(show.Get()), l->DrawInstanced(4, 1, 0, 0);
+      change(l, hud_final.Get(), target, from), change(l, hud_layer.Get(), read, target), change(l, hud_scene.Get(), read, to);
+      const D3D12_TEXTURE_COPY_LOCATION f{hud_final.Get()};
+      l->CopyTextureRegion(&whole, 0, 0, 0, &f, &box);
+      change(l, hud_final.Get(), from, uav);
+      if (hud != 2) {
+        change(l, screen.Get(), to, target);
+        dev->CreateRenderTargetView(screen.Get(), nullptr, hud_views[2]);
+        for (LONG i = 0; i < 4; ++i) rect(2, {1, 0, 0, 1}, 420 + 40 * i + frame % 4 * 8, 52, 20, 10);
+        change(l, screen.Get(), target, to);
+      }
     }
     change(l, screen.Get(), to, D3D12_RESOURCE_STATE_PRESENT);
     CHECK(l->Close());
@@ -1260,6 +1320,11 @@ int picture(UINT frames, double stand, const char* file) {
       uavs(simulate_table2, 5, particles[1].Get(), 16, drop_count);
       dev->CopyDescriptorsSimple(1, place(visible.Get(), (base + simulate_table2) * table + 13), place(staging.Get(), simulate_table2 * table + 13), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
       uavs(simulate_table2, 5, particles[1].Get(), 16, drop_count, before_them[1]);
+    }
+    if (hud == 4 && frame >= 80) {
+      srv(hud_table, 3, kept.Get(), 16, 0, 32);
+      dev->CopyDescriptorsSimple(1, place(visible.Get(), (base + hud_table) * table + 5), place(staging.Get(), hud_table * table + 5), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+      srv(hud_table, 3, nullptr, 16, 0, 1);
     }
     ID3D12CommandList* all[workers + 3] = {first.list.Get()};
     for (UINT w = 0; w < workers; ++w) all[w + 1] = worker[w].list.Get();
@@ -1306,6 +1371,22 @@ int picture(UINT frames, double stand, const char* file) {
         });
       } else generator->ExecuteCommandLists(0, nullptr);
     }
+    if (ahead && frame == ahead) {
+      CHECK(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&ahead_memory)));
+      CHECK(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, ahead_memory.Get(), nullptr, IID_PPV_ARGS(&ahead_list)));
+      auto* a = ahead_list.Get();
+      auto* moves = generated ? motion.Get() : image[1].Get();
+      auto& p = dlss_params;
+      p.set(NVSDK_NGX_Parameter_OutWidth, out_w);
+      if (NVSDK_NGX_FAILED(create_dlss(a, NVSDK_NGX_Feature_SuperSampling, p.get(), &dlss))) printf("FAILED: no DLSS\n"), give_up();  // the old one stays: the GPU may be using it
+      p.set(NVSDK_NGX_Parameter_OutWidth, 0u), p.set(NVSDK_NGX_Parameter_Reset, 1);
+      change(a, colour.Get(), target, read), change(a, moves, uav, read);
+      if (generated) change(a, depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, read);
+      if (NVSDK_NGX_FAILED(evaluate_dlss(a, dlss, p.get(), nullptr))) printf("FAILED: DLSS\n"), give_up();
+      if (generated) change(a, depth.Get(), read, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+      change(a, colour.Get(), read, target), change(a, moves, read, uav);
+      CHECK(a->Close());
+    }
     const auto presents = GetTickCount64();
     if (carrier) {  // the picture goes into the window's buffer on the other queue
       CHECK(queue->Signal(carry.ready.fence.Get(), ++carry.ready.value));
@@ -1336,6 +1417,10 @@ int picture(UINT frames, double stand, const char* file) {
       else show_it();
     } else CHECK(chain->Present(0, 0));
     longest = std::max(longest, UINT(GetTickCount64() - presents));
+    if (ahead && frame == ahead) {
+      ID3D12CommandList* one[]{ahead_list.Get()};
+      queue->ExecuteCommandLists(1, one);
+    }
     if (generated && !carry.thread.joinable()) check_cameras(frame);
     // What the base still copies from it must hold: vkd3d-proton's swapchain waits for the queue by itself, others may not. One
     // reference is ours.

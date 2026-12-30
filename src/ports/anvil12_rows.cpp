@@ -23,7 +23,7 @@ namespace {
 std::deque<Rule> g_rules;
 std::vector<const Rule*> g_any, g_unnamed;  // for every pipeline, and for those whose shaders have no name
 std::unordered_map<std::string, std::vector<const Rule*>> g_by_digest, g_by_targets;
-std::unordered_set<std::string> g_known, g_blur;
+std::unordered_set<std::string> g_known, g_blur, g_compose;
 std::unordered_map<std::string, std::vector<Slot>> g_simulates;
 
 // Numbers for the groups' names, in the order they are first heard of: a setting can name one before the list is read.
@@ -101,6 +101,7 @@ void read() {
     if (key == "watch") {
       if (!(words >> list >> key)) continue;
       if (list == "motionblur") g_blur.insert(key);
+      if (list == "compose") g_compose.insert(key);
       if (std::string where; list == "particles" && words >> where) {
         std::vector<Slot> slots;
         for (const auto& s : split(where)) {
@@ -165,6 +166,10 @@ std::vector<Slot> simulates(const std::vector<std::string>& digests) {
   if (digests.size() != 1) return {};
   auto i = g_simulates.find(digests[0]);
   return i != g_simulates.end() ? i->second : std::vector<Slot>{};
+}
+bool composes(const std::vector<std::string>& digests) {
+  load();
+  return digests.size() == 1 && g_compose.contains(digests[0]);
 }
 bool named(const std::vector<std::string>& digests) {
   load();

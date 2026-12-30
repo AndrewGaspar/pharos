@@ -120,7 +120,9 @@ def main():
         for name, *sizes in sorted(wrong):
             print(f"{'':<10}left out, bound with {sizes}: {name}")
     for what, patterns in watched(args.rules):
-        found = sorted(d for d, own in names.items() if any(fnmatch.fnmatchcase(n, p) for n in own for p in patterns))
+        without = [p[1:] for p in patterns if p.startswith("!")]  # a shader that has any such name is left out
+        named = lambda own, patterns: any(fnmatch.fnmatchcase(n, p) for n in own for p in patterns)
+        found = sorted(d for d, own in names.items() if named(own, patterns) and not named(own, without))
         bad += not found
         print(f"{'watch':<10}{what}: {len(found)} shaders" + ("" if found else "  <- NONE"))
         if what == "particles":

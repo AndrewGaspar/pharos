@@ -875,7 +875,8 @@ void read_settings(bool first) {
     const auto here = text(own);
     return unsigned(atoi((here.empty() ? find(frames, key, L"0") : here).c_str()));
   };
-  const generate::Wish wish{generation(L"enabled", L"generate") != 0, generation(L"multiplier", L"multiplier"), generation(L"target_hz", L"hz")};
+  const generate::Wish wish{generation(L"enabled", L"generate") != 0, generation(L"multiplier", L"multiplier"), generation(L"target_hz", L"hz"), generation(L"hudless", L"hudless") != 0,
+                            (text(L"hud").empty() ? find(frames, L"hud", L"") : text(L"hud")) == "nearer"};
   generate::want(wish);
   const auto groups = text(L"groups");
   // `separation` is each eye's millimetres from the middle, `distance` the metres between the eyes. The left eye stays where the game's camera is.
@@ -907,7 +908,7 @@ void read_settings(bool first) {
                                                       {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
-    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : fault == "once" ? Settings::once : Settings::none;
+    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : fault == "quads" ? Settings::quads : fault == "once" ? Settings::once : Settings::none;
     g_saved = g_wish.save, g_recorded = g_wish.record;
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
     if (g_from_start) g_set.copies = g_set.stereo = g_set.submit = true, g_phase = Phase::on;

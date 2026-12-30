@@ -189,7 +189,7 @@ void add_pipeline(void* object, const std::vector<D3D12_SHADER_BYTECODE>& shader
   std::vector<std::string> digests;
   for (const auto& s : shaders)
     if (auto name = digest(s); !name.empty()) digests.push_back(std::move(name));
-  p->rules = rows::of_shaders(digests, formats), p->blurs = rows::blurs(digests), p->simulates = rows::simulates(digests), p->rays = std::any_of(shaders.begin(), shaders.end(), asks_rays);
+  p->rules = rows::of_shaders(digests, formats), p->blurs = rows::blurs(digests), p->composes = rows::composes(digests), p->simulates = rows::simulates(digests), p->rays = std::any_of(shaders.begin(), shaders.end(), asks_rays);
   for (const auto* r : p->rules) p->spaces |= r->space < 64 ? UINT64(1) << r->space : 0;
   for (const auto& d : digests) p->shaders += (p->shaders.empty() ? "" : " ") + d;
   if (g_set.shaders && formats == "28,28,29,28,26" && !rows::named(digests)) keep_shaders(shaders);
@@ -242,6 +242,7 @@ std::vector<D3D12_SHADER_BYTECODE> shaders_in(const D3D12_PIPELINE_STATE_STREAM_
 }
 void add_root(ID3D12RootSignature* object, const void* bytes, SIZE_T size) {
   auto* root = new Root;
+  root->object = object;
   g_roots.set(object, root);
   static auto make = reinterpret_cast<decltype(&D3D12CreateVersionedRootSignatureDeserializer)>(
       system_export("D3D12CreateVersionedRootSignatureDeserializer"));
@@ -252,13 +253,15 @@ void add_root(ID3D12RootSignature* object, const void* bytes, SIZE_T size) {
     return EYES_NOTE("a root signature can't be read: its constants stay where they are");
   for (UINT i = 0; i < d->Desc_1_1.NumParameters; ++i) {
     const auto& p = d->Desc_1_1.pParameters[i];
-    Root::Param param{p.ParameterType, p.Descriptor.ShaderRegister, p.Descriptor.RegisterSpace, {}, {}};
+    Root::Param param{p.ParameterType, p.Descriptor.ShaderRegister, p.Descriptor.RegisterSpace, {}, {}, {}};
     if (p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) {
       UINT next = 0;
       for (UINT k = 0; k < p.DescriptorTable.NumDescriptorRanges; ++k) {
         const auto& r = p.DescriptorTable.pDescriptorRanges[k];
         const UINT at = r.OffsetInDescriptorsFromTableStart == D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND ? next : r.OffsetInDescriptorsFromTableStart;
         next = at + r.NumDescriptors;
+        if (r.RangeType != D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER) param.count = r.NumDescriptors == ~0u || param.count == ~0u ? ~0u : std::max(param.count, next);
+        if (r.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_SRV) param.reads.push_back({r.BaseShaderRegister, r.RegisterSpace, r.NumDescriptors, at});
         if (r.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) param.constants.push_back({r.BaseShaderRegister, r.RegisterSpace, r.NumDescriptors, at});
         if (r.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_UAV) param.writes.push_back({r.BaseShaderRegister, r.RegisterSpace, r.NumDescriptors, at});
       }
@@ -480,6 +483,20 @@ void note(std::atomic<unsigned>& count, const char* fmt, ...) {
   ACO_LOG("eyes: note: %s", text);
 }
 
+void remake(const Constants& c, bool right, D3D12_CPU_DESCRIPTOR_HANDLE at) {
+  if (!c.view) {  // the eyes' blocks are the same wherever no rule moves one
+    const D3D12_CONSTANT_BUFFER_VIEW_DESC d{c.va, c.size};
+    return real<&D::CreateConstantBufferView>(g_device.Get(), c.va ? &d : nullptr, at);
+  }
+  const auto& v = *reinterpret_cast<const View*>(c.va);
+  if (v.kind != View::srv || (v.res && v.res->gone) || (!v.res && !v.described)) {
+    D3D12_SHADER_RESOURCE_VIEW_DESC empty{DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, {}};
+    empty.Texture2D.MipLevels = 1;
+    return real<&D::CreateShaderResourceView>(g_device.Get(), nullptr, &empty, at);
+  }
+  if (right) return right_view(v, at);
+  real<&D::CreateShaderResourceView>(g_device.Get(), v.res ? v.res->left : nullptr, v.described ? &v.s : nullptr, at);
+}
 const View* view_at(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
   UINT left;
   auto* c = constants_at(handle, left);
@@ -699,6 +716,7 @@ void drop_copies() {
   tails::forget();
   lamps::forget();
   particles::forget();
+  hud::forget();
   forget_blocks();
   for (auto* r : all_resources()) {
     r->written = false, r->cpu_right = nullptr, r->right_va = 0, r->right.Reset();

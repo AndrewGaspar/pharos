@@ -46,7 +46,8 @@ struct Settings {
   // rest: what the GPU is to copy of the constants stays as it was; nolist: its list can't be made, so the CPU has to copy; seldom: that in 16 frames of 32. old: lists
   // without a second one never end; rays: ray tracing that begins doesn't stop the right eye's lists.
   // still: what NVIDIA's held-off generator does with the finished picture isn't repeated for the right eye; once: until that was noticed.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once } fault{};
+  // quads: what the game draws after its HUD's pass isn't noticed.
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads } fault{};
 };
 extern Settings g_set;
 
@@ -181,8 +182,11 @@ struct Root {
     UINT base{}, space{};
     std::vector<ConstantRange> constants;
     std::vector<ConstantRange> writes;  // unordered access views
+    std::vector<ConstantRange> reads;   // shader resource views
+    UINT count{};                       // of descriptors in the table; ~0: no end
   };
   std::vector<Param> params;
+  ID3D12RootSignature* object{};
 };
 using Rule = rows::Rule;  // rows that a shader reads as a camera: the only ones that may move
 struct Pipeline {
@@ -191,6 +195,7 @@ struct Pipeline {
   std::string shaders;   // digests
   bool blurs{};          // the game's motion blur
   bool rays{};           // asks for rays: Resynced has no ray tracing pipelines, only such compute shaders
+  bool composes{};       // puts the HUD over the finished scene
   std::vector<rows::Slot> simulates;  // where it writes, if it is a pass of the particles' simulation that both eyes may share
 };
 struct Queries {
@@ -223,6 +228,7 @@ UINT64 right_constants(UINT64 va);  // upload memory gets a copy for constants o
 Descriptors* heap_at(UINT64 cpu);
 Descriptors* heap_at_gpu(UINT64 gpu);
 Descriptors* descriptors_of(ID3D12DescriptorHeap* heap);
+void remake(const Constants& c, bool right, D3D12_CPU_DESCRIPTOR_HANDLE at);  // the same constant or shader resource view in a heap of ours; an empty one if its resource is gone
 const View* view_at(D3D12_CPU_DESCRIPTOR_HANDLE handle);  // nullptr: not a view, or not seen
 D3D12_CPU_DESCRIPTOR_HANDLE right_of(D3D12_CPU_DESCRIPTOR_HANDLE handle);
 bool right_has(D3D12_CPU_DESCRIPTOR_HANDLE target);  // false: the right eye's view of this target is empty, and can't be cleared
@@ -268,6 +274,7 @@ class Alone {
 };
 ID3D12GraphicsCommandList* second_of(ID3D12GraphicsCommandList* list);  // nullptr: none, or the right eye's lists aren't submitted now
 void sends(ID3D12GraphicsCommandList* list, const std::shared_ptr<std::atomic<bool>>& sent);  // set when its second list is submitted
+void sends_turn(ID3D12GraphicsCommandList* list, const std::shared_ptr<std::atomic<bool>>& sent);  // when it is, with its second one or without
 unsigned moves_changed();      // how often distance or groups have changed
 int screen_shift(UINT width);  // pixels, for each eye
 
@@ -362,18 +369,54 @@ struct Wish {
 };
 Wish wish();          // what the game's menu asks for
 }  // namespace framegen
+// The finished picture without the HUD, for frame generation: anvil12_eyes_hud.cpp
+namespace hud {
+struct Clean {  // of one frame, as the display gets it: half the window's width for each eye. All can be read by a shader (not a pixel shader)
+  UINT width{}, height{};
+  DXGI_FORMAT format{};                // the window's
+  ComPtr<ID3D12Resource> without[2];  // of the left and right eye: what NVIDIA's generator could also get as "HUDLess"
+  ComPtr<ID3D12Resource> layer[2];    // 8 bits each: the picture with the HUD as the game's pass left it, and how much the HUD covers (alpha)
+};
+struct Pass {  // of the game's, that has just been recorded on both lists
+  ID3D12GraphicsCommandList *left, *right;
+  const Root* root;
+  const std::vector<UINT64>* tables;  // that are bound
+  ID3D12DescriptorHeap* samplers;    // may be null
+  UINT x, y, z;
+};
+struct Caught {
+  struct Seen {  // a descriptor that the pass was recorded with
+    const Descriptors* heap;
+    UINT64 at;
+    Constants was;
+  };
+  std::shared_ptr<Clean> clean;
+  std::shared_ptr<void> room;  // what the commands need besides
+  std::vector<Seen> seen;
+};
+void want(bool on);  // asked for, and frames are generated
+bool wanted();
+// Records the pass once more without the HUD, on both lists. Afterwards heaps, pipeline and tables are ours, and the caller puts the game's back. False:
+// it can't be done here, and nothing was recorded. Both `clean` and `room` must live until the lists have run.
+bool take(const Pass& pass, Caught& out);
+bool holds(const Caught& caught);  // as the lists were just submitted: the game's descriptors are still what they were at the recording
+void forget();                     // with the GPU idle
+}  // namespace hud
 // Frame generation for both eyes, with NVIDIA's generator and our own present thread: anvil12_eyes_generate.cpp. Without g_set.generate nothing of it runs.
 namespace generate {
 struct Wish {
   bool on{};              // [fg] enabled
   unsigned multiplier{};  // 0: the game's menu decides
   unsigned hz{};          // pictures a second to stay under; 0: the display's own
+  bool hudless{};         // the generator gets the picture without the HUD, which is put over its pictures afterwards
+  bool nearer{};          // each generated picture gets the HUD of the drawn one that is nearer in time, not always the newer one's
 };
 void want(const Wish& wish);
 // Makes the swapchain by `make`, on a queue of our own if frames are to be generated for it.
 HRESULT chain_made(IUnknown* queue, IDXGISwapChain** out, const std::function<HRESULT(IUnknown*)>& make);
 void camera(const float* block);  // the main view's constants, as the game wrote them
-void sent();                      // the lists of guides() were submitted: what the camera is now belongs to them
+bool caught(ID3D12CommandQueue* queue, const std::shared_ptr<hud::Clean>& clean);  // its lists were submitted; true: a frame has it, and holds it as long as it is used
+void sent(ID3D12CommandQueue* queue, bool both);  // the lists of guides() were submitted there, just now: what the camera is now belongs to them. Not both: the left eye's alone
 // After both eyes' DLSS, on their lists: copies of motion and depth, moved to the side by as much as the pictures (`by` of `width` pixels).
 void guides(ID3D12GraphicsCommandList* left, ID3D12GraphicsCommandList* right, const NVSDK_NGX_Parameter* params, int flags, int by, UINT width, bool reset);
 bool resizing(IDXGISwapChain* chain);       // before the swapchain's buffers change; false: they can't
