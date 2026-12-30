@@ -175,7 +175,7 @@ value = 3
 effort = 4
 who = "unattended"
 blocked = "the private test in Origins"
-origins = { state = "missing", evidence = 'DLSS5.md "a private test is decided"', note = "Decided 2026-12-29: a private test may use the library from NVIDIA's RTX Remix, which is never shipped. Nothing has run.", todo = "a test program through the driver's NGX core, then a lab-only switch", blocked = "", doing = "worktree-agent-ae1e99236c4f351e6" }
+origins = { state = "missing", evidence = 'DLSS5.md "a private test is decided"', note = "Decided 2026-12-29: a private test may use the library from NVIDIA's RTX Remix, which is never shipped. The test program passed in software and a lab-only switch compiles; nothing has run on a card.", todo = "the test program on an RTX 50 card, then the switch in the lab", blocked = "", doing = "worktree-agent-ae1e99236c4f351e6" }
 odyssey = { state = "missing", with = "origins" }
 valhalla = { state = "missing", with = "origins" }
 syndicate = { state = "missing", with = "origins" }

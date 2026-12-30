@@ -1,7 +1,8 @@
 # DLSS 5 (3D-Guided Neural Rendering) in Origins
 
-Status, 2026-12-29: **a private test is decided and being prepared. Nothing of DLSS 5 has run here yet, in a test
-program or in a game, and Pharos has no code for it.** The person who owns this project decided on 2026-12-29 that the
+Status, 2026-12-29: **a private test is decided and prepared. Nothing of DLSS 5 has run here yet, in a test program or in
+a game.** The test program has passed with a stand-in for NVIDIA's part, on a software driver, and Pharos has a switch
+that only a special build contains. The person who owns this project decided on 2026-12-29 that the
 library from NVIDIA's RTX Remix may be used for a private test with Origins, although the licence doesn't clearly allow
 it, and that our own code and notes may be published. NVIDIA's libraries never go into this repository, a release or a
 package. A check that refuses us is reported, not got round.
@@ -131,21 +132,44 @@ vkd3d-proton was traced by its reporters to ReShade, not to Proton
 The place would be between super resolution and the HUD, so the HUD stays untouched (inferred). Stereo would need one
 history and the full cost per eye. Our HDR output would need a second look, because Remix handles bright areas specially.
 
-Three routes, none tried:
+Three routes, none tried on a card:
 
 1. **NGX on Direct3D 11**, as Pharos calls super resolution. The simplest, if the exports work.
 2. **NGX on Direct3D 12** beside the game, as our frame generation does. This border is solved; it costs copies.
 3. **NGX on Vulkan** on DXVK's device, which is what Remix does on Windows. Our Vulkan route for frame generation never
    wrote its picture under Proton (FRAME_GENERATION.md, "Vulkan route"), so this is the riskiest.
 
+## The test program and the switch
+
+`tools/lab/neural-test` (`tools/probe/neural_test.cpp`) needs no game. It takes a picture from Origins, on Direct3D 11 or
+12, always through the NGX core and under Pharos's application number:
+
+1. asks what the feature needs, and stops if NGX says the card can't;
+2. starts NGX, reads whether DLSS 5 is available, creates the feature;
+3. runs the still picture for 32 frames, the two other models for 12 each, and the picture moving sideways for 24;
+4. saves every result, checks that all pixels were written and that something changed, and gives times and memory;
+5. releases the feature.
+
+The first refusal ends that Direct3D's run, with the step, the code and NGX's own log lines. After a crash, a timeout or a
+fault of the card nothing else runs. The depth is made up (flat ground, sky above), so how the picture looks is only judged
+in the game.
+
+**In software** (2026-12-29, lavapipe, GE-Proton11-12): both Direct3D versions passed and gave the same pictures, and four
+staged refusals were recognised. There, `tools/probe/neural_ngx_standin.cpp` stands in for the driver's core. It checks that
+each value is there with its type, and copies a part of the picture. That proves our side of the call as we understand it,
+nothing about NVIDIA's. The stand-in and NVIDIA's library never meet: the program ends if both are there.
+
+**In Pharos**, `src/neural/pass.cpp` puts DLSS 5 behind super resolution, before the HUD, on Direct3D 11. It is only in builds
+with `-DPHAROS_NEURAL=ON`, which `scripts/package` refuses; it works only in the lab, and only with `[neural] enabled=1`. The
+first refusal switches it off until the game ends. It compiles and has never run. `tools/lab/neural-mod` makes the folder for
+the lab, outside the repository.
+
 ## Next steps
 
-1. A stand-in program, without the game: ask NGX what the feature needs, create it, evaluate a still picture with motion
-   and depth, save on and off, measure time and memory. Always through the driver's core and under our own number;
-   route 1, then 2. Stop at any refusal by caller, identity, signature or card. An `OutOfDate` under Proton would end the
-   clean way for now, and be the finding.
-2. A switch in Pharos, off by default and for the lab only: super resolution's output goes through DLSS 5 before the HUD.
-   It isn't built into any package.
+1. The test program on an RTX 50 card: Direct3D 11, then 12. An `OutOfDate` under Proton on both would end the clean way for
+   now, and be the finding.
+2. If one works, the switch in Origins in the lab, on and off, with times. If only Direct3D 12 works, the switch first needs
+   the bridge that our frame generation has.
 3. If both routes are refused: Hogwarts Legacy, unmodified, with its "Neural Rendering" option on and off, shows whether
    card, driver and Proton can do it at all.
 4. A public release with DLSS 5 in it would need NVIDIA's SDK or its consent, or a user who brings the library; that is a

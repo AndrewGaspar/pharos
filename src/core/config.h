@@ -47,7 +47,19 @@ struct OpenxrConfig {
   std::string recenter_key = "F8";
   bool operator==(const OpenxrConfig&) const = default;
 };
+#ifdef PHAROS_NEURAL
+struct NeuralConfig {  // [neural]: DLSS 5, an experiment for the lab (neural/pass.h); the values: neural/neural.h
+  bool enabled = false;
+  int preset = 2, style = 0;
+  float intensity = 1.0f, tone = 0.3f, structure = 0.7f, skin = 0.5f;
+  bool auto_mask = true;
+  bool operator==(const NeuralConfig&) const = default;
+};
+#endif
 struct Config {
+#ifdef PHAROS_NEURAL
+  NeuralConfig neural;
+#endif
   HeadConfig head;
   OpenxrConfig openxr;
   bool enabled = true;

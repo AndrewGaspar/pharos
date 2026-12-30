@@ -38,6 +38,9 @@
 #include "fsr/fsr.h"
 #include "trace/trace.h"
 #include "trace/bloom_probe.h"
+#ifdef PHAROS_NEURAL
+#include "neural/pass.h"
+#endif
 
 namespace aco {
 
@@ -531,6 +534,9 @@ bool ensure_feature(int eye, uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh)
   return F.handle != nullptr;
 }
 
+#ifdef PHAROS_NEURAL
+bool evaluated_with_reset = false;  // DLSS dropped its history for this frame, so DLSS 5 drops its own
+#endif
 bool evaluate_dlss(const Job& job, uint64_t frame) {
   if (!S.ngx_tried) {
     S.ngx_tried = true;
@@ -559,6 +565,9 @@ bool evaluate_dlss(const Job& job, uint64_t frame) {
   float dt_ms = F.last_eval_time.QuadPart ? 1000.0f * (now.QuadPart - F.last_eval_time.QuadPart) / freq.QuadPart : 16.6f;
   F.last_eval_time = now;
   bool reset = F.reset_next || frame > F.last_job_frame + 1;
+#ifdef PHAROS_NEURAL
+  evaluated_with_reset = reset;
+#endif
 
   p.set(NVSDK_NGX_Parameter_Color, job.color);
   p.set(NVSDK_NGX_Parameter_Output, static_cast<ID3D11Resource*>(down ? S.mid : S.out));
@@ -746,6 +755,17 @@ void run_job(const Job& job) {
     std::lock_guard lock(S.jit_mutex);
     S.jitters.emplace(job.jitter_x, job.jitter_y);
   }
+#ifdef PHAROS_NEURAL
+  if (kind == Kind::dlss && S.output_backend) {
+    NeuralInputs in;
+    in.picture = S.out, in.depth = job.depth, in.motion = job.mv.Get();
+    in.guide_width = job.render_w, in.guide_height = job.render_h;
+    in.motion_x = job.render_w * cfg.mv_x, in.motion_y = job.render_h * cfg.mv_y;
+    in.jitter_x = job.jitter_x * cfg.jitter_x, in.jitter_y = job.jitter_y * cfg.jitter_y;
+    in.reset = evaluated_with_reset, in.eye = stereo_eye();
+    neural_pass(S.dev, S.imm, in);
+  }
+#endif
   if (S.output_backend) {
     if ((dw != window_w || dh != window_h) && cfg.fg_mode != "off") S.stretched_valid = stretch_output(window_w, window_h);
     S.valid_scene = job.taa_output;

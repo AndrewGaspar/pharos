@@ -6,6 +6,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 sdk=$root/third_party/DLSS-310.9.16
 [[ -d $sdk ]] || { echo "DLSS SDK missing: run scripts/fetch-deps" >&2; exit 1; }
 [[ -f $root/build/build.ninja ]] || cmake -S "$root" -B "$root/build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$root/cmake/mingw-w64.cmake" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+! grep -q '^PHAROS_NEURAL:BOOL=ON' "$root/build/CMakeCache.txt" || { echo "build/ has the DLSS 5 experiment in it (PHAROS_NEURAL): not for a package" >&2; exit 1; }
 ninja -C "$root/build"
 mkdir -p "$root/build/mod"
 cp "$root/build/d3d11.dll" "$root/build/mod/"

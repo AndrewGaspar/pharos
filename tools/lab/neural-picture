@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Pictures for tools/lab/neural-test.
+  neural-picture input PICTURE WIDTHxHEIGHT SHARE OUT     input.bin: the picture at that size, with a depth of SHARE of it on each side
+  neural-picture look FOLDER                              PNGs of a run beside each other, and how far they are from what went in
+The depth is made up: flat ground up to a horizon in the middle, sky above. Real depth comes from the game only."""
+import struct, sys
+from pathlib import Path
+import numpy as np
+from PIL import Image
+
+def read(folder):
+    data = (folder / 'input.bin').read_bytes()
+    _, w, h, gw, gh = struct.unpack('<4s4I', data[:20])
+    return w, h, np.frombuffer(data, np.uint8, w * h * 4, 20).reshape(h, w, 4)
+
+if sys.argv[1] == 'input':
+    w, h = map(int, sys.argv[3].split('x'))
+    gw, gh = round(w * float(sys.argv[4])), round(h * float(sys.argv[4]))
+    picture = np.asarray(Image.open(sys.argv[2]).convert('RGBA').resize((w, h), Image.LANCZOS)).copy()
+    picture[..., 3] = 255
+    down = (np.arange(gh) + .5) / gh - .5
+    depth = np.where(down > 0, .1 / (1.7 / np.maximum(down * 2, 1e-4)), 0).astype(np.float32)  # near plane / distance, seen from 1.7 m
+    Path(sys.argv[5]).write_bytes(struct.pack('<4s4I', b'NRIN', w, h, gw, gh) + picture.tobytes() + np.repeat(depth[:, None], gw, 1).tobytes())
+else:
+    folder = Path(sys.argv[2])
+    w, h, before = read(folder)
+    Image.fromarray(before[..., :3]).save(folder / 'off.png')
+    for f in sorted(folder.glob('*.rgba')):
+        after = np.fromfile(f, np.uint8).reshape(h, w, 4)
+        Image.fromarray(after[..., :3]).save(f.with_suffix('.png'))
+        if f.stem != 'moving':
+            Image.fromarray(np.hstack([before[:, :w // 2, :3], after[:, w // 2:, :3]])).save(folder / f'{f.stem}-half.png')
+            d = after[..., :3].astype(int) - before[..., :3]
+            print(f'{f.stem}: brightness {d.mean():+.1f}, mean change {np.abs(d).mean():.1f}, the most changed hundredth {np.percentile(np.abs(d).max(2), 99):.0f} or more')

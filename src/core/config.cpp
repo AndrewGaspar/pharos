@@ -281,12 +281,25 @@ Config load() {
     const std::string v = read_str(L"menu_cards", "on", L"touch");
     c.touch_menu_cards = !title::origins && v != "off" && v != "0" && v != "false" && v != "no";
   }
+#ifdef PHAROS_NEURAL
+  c.neural.enabled = read_switch(L"enabled", false, L"neural");
+  c.neural.preset = int(read_float(L"preset", 2, L"neural"));
+  c.neural.style = std::clamp(int(read_float(L"style", 0, L"neural")), 0, 2);
+  c.neural.intensity = read_float(L"intensity", 1.0f, L"neural");
+  c.neural.tone = read_float(L"tone", 0.3f, L"neural");
+  c.neural.structure = read_float(L"structure", 0.7f, L"neural");
+  c.neural.auto_mask = read_switch(L"auto_mask", true, L"neural");
+  c.neural.skin = read_float(L"skin", 0.5f, L"neural");
+#endif
   c.cloth_mode = read_str(L"mode", "game", L"cloth");
   c.cloth_scale = read_float(L"scale", 1.0f, L"cloth");
   return c;
 }
 
 bool same(const Config& a, const Config& b) {
+#ifdef PHAROS_NEURAL
+  if (!(a.neural == b.neural)) return false;
+#endif
   return a.head == b.head && a.openxr == b.openxr && a.enabled == b.enabled && a.backend == b.backend && a.quality == b.quality &&
          a.fsr_sharpness == b.fsr_sharpness && a.fsr_fp16 == b.fsr_fp16 && a.preset == b.preset && a.debug == b.debug &&
          a.debug_last_step == b.debug_last_step && a.debug_gpu_steps == b.debug_gpu_steps && a.debug_light_tiles == b.debug_light_tiles &&
