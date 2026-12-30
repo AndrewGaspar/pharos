@@ -1013,7 +1013,7 @@ cases, with up to 58,336 wrong pixels: two hand-overs of the same buffers in one
 
 ### One exposure for both eyes (30 December 2026)
 
-*Built and tested in software, not run on a card or in the game.* The fault and its measurement: "The right eye brighter than the left".
+*Built and tested in software and on the laptop's AMD card (dev.13, 30 December 2026), not run on an NVIDIA card or in the game.* The fault and its measurement: "The right eye brighter than the left".
 
 *How the game does it (static, from the shaders, and captured: the same in the 9 captured frames of the world out of 10; frame 5 of r11 has none of these passes):* once a frame, on the direct queue,
 
@@ -1030,10 +1030,11 @@ of one texel, in a format of known size, which is all that the game needs. Anyth
 
 `[eyes] exposure_check=N`, for the lab, logs every N frames both eyes' value, aim and mean, and by how many percent the right eye is brighter. Without the cure that has to rise in r33's flight 2 where the pictures differ, or the explanation is wrong.
 
-*Tested (30 December, software driver, only the cases `ships-*` and `expose-*` of `tools/lab/eyes-test`; the whole run is still to come):* the test program has an exposure of the same form and something black right before the right eye alone. The measure is a camera
+*Tested (30 December, dev.13's DLL 4a3781b1, whole runs of `tools/lab/eyes-test`; figures of the software driver where nothing else is said):* the test program has an exposure of the same form and something black right before the right eye alone. The measure is a camera
 beside the left one with the left one's exposure. From the fourth picture on at most 8 of 230,400 pixels differ from it, by 1 of 255; without the cure at least 1,280, by up to 40, and the check's lines say the right eye is 50 to 174 % brighter. The first three pictures,
 which the other cases leave out, count here too (`tools/lab/eyes-exposure`): in the exposure's fields the usual limit, elsewhere only pixels that differ without the cure as well, by 1 level. How many those are depends on the driver: 1,422 in software, 1,807 on the AMD card,
-where a fixed limit of 1,500 first let six cases fail. Also passed: a cut, twice in one list, frames without the pass, a new size of the window, switching on (the
+where a fixed limit of 1,500 let six cases of the whole run fail, and no other failed. With the comparison as it is now the cases `ships-*` and `expose-*` were repeated and passed on both. On the AMD card no pixel differs from the fourth picture on in the `expose-*` cases with the cure,
+and the pass with its hand-over takes 9 to 14 us a frame there. Also passed: a cut, twice in one list, frames without the pass, a new size of the window, switching on (the
 picture of the eighth frame with the cure is right) and off, a room that has to grow, the texture between the buffers, a texture of more than one texel (runs for both eyes), and the shipped settings with all four cures. The validation layer says nothing that it doesn't say without the
 cure. With dev.12's DLL, which doesn't have it, the cases of the cure fail and those that need none pass. *Limit of the test:* the
 first three frames after switching on aren't looked at (`expose-soon` looks at the fourth). By the code only the value of the last frame can be wrong there, for at most two frames, and nothing of it is kept.
