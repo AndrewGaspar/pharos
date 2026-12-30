@@ -426,9 +426,11 @@ mod() {
     bad "3D doesn't come back after the right eye stood still once: $(told mod-carried-once)"
   EYES_FSR=100 run mod-queue-other "mode=auto tracing=1 $settings" picture 200 0 eye
   said mod-queue-other "3D goes off: the game.s frame generation came on" || bad "the mod's 3D doesn't stop for another frame generator"
-  # An upscaler that the right eye has no copy of begins while 3D is on.
-  EYES_OTHER=100 run mod-upscaler "mode=auto tracing=1 $settings" picture 3000 0 eye
-  said mod-upscaler '3D goes off: DLSS draws, and the right eye has none' && [[ $(told mod-upscaler) == *'"code":"upscaler","text":"3D doesn'"'"'t work with this upscaler. It comes back'* ]] || bad "3D stays on with an upscaler that draws for one eye only"
+  # An upscaler that the right eye has no copy of begins while 3D is on. Quiver gets the sentence 5 s later (FlatNotice), so the frames have a pace:
+  # without one a fast card is through before that.
+  EYES_OTHER=100 EYES_PACE=4 run mod-upscaler "mode=auto tracing=1 $settings" picture 3000 0 eye
+  said mod-upscaler '3D goes off: DLSS draws, and the right eye has none' || bad "3D stays on with an upscaler that draws for one eye only"
+  [[ $(told mod-upscaler) == *'"code":"upscaler","text":"3D doesn'"'"'t work with this upscaler. It comes back'* ]] || bad "Quiver isn't told that this upscaler ended 3D: $(told mod-upscaler)"
   # A window that can't show a pair where it is: no second eye is drawn there. The compositor is a stand-in, and only Proton's Wine can reach its socket.
   hypr=$(mktemp -d); mkdir -p "$work/mod-elsewhere"
   # gamescope's Vulkan layer looks for its socket in the same folder as the mod looks for the compositor's.
