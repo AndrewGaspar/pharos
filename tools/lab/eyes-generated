@@ -86,7 +86,13 @@ if not part: bad("nothing was shown in that part of the run")
 elif o.multiplier:
     for f, group in itertools.groupby(part, key=lambda p: p[1]):
         kinds = [p[2] for p in group]
-        if kinds != list(range(1, o.multiplier)) + [0]: bad(f"frame {f} is shown as {kinds}, not at {o.multiplier}x")
+        want = list(range(1, o.multiplier)) + [0]
+        gone = [k for k in want if k not in kinds]
+        if kinds == want: continue
+        first = next(i for i, p in enumerate(pictures) if p[1] == f)
+        gap = f", {pictures[first][0] - pictures[first - 1][0]:.0f} ms after the picture before" if first else ""
+        if gone and kinds == [k for k in want if k in kinds]: bad(f"frame {f}: {len(gone)} of its {o.multiplier} pictures missing{gap}")
+        else: bad(f"frame {f} is shown as {kinds}, not as {want}")
 if o.pairs:
     flat = [p[1] for p in part if p[4][0][2] == p[4][1][2]]
     if flat: bad(f"{len(flat)} of {len(part)} pictures show the same eye in both halves, first in frame {flat[0]}")

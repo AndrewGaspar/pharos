@@ -14,9 +14,15 @@ main       3  552    0                                                    CbtCla
 lamps      3  168    c0                                                   TiledZBinLightsRenderVolume*Shape*
 particles  4  512    c9                                                   unnamed@26,54
 # Solid pieces that particles throw about, drawn into the G-buffer with a matrix of their own: the effect's place times the camera's, now (row 9)
-# and in the previous frame (13). No other solid draw without a name has an object in them. That these are the dark flying pieces, which never
+# and in the previous frame (13). That these are the dark flying pieces, which never
 # shifted (r19), is inferred; one thing doesn't fit (docs/STEREO_PLAN.md). Never run; second-eye build only.
 debris     4  512    c9,c13                                               b565e3c69c356e26be24160626690507(SolidParticles)
+# Every other draw without a name into the G-buffer whose block has a matrix to clip space in the same two places. In 44 recorded frames 13 vertex shaders do:
+# 3703c3c6 (cannonballs, at the same place in both eyes at 9 m and at 31 m, r22) and 72158dd2 (unknown) with an object in it, 11 with the camera alone. Gulls
+# are inferred: in play they had the offset of infinity at any distance (docs/STEREO_PLAN.md). A block without such a matrix there stays as it is, which the
+# DLL checks. A picture for another camera with the same formats would move too; none is in 15 captures. Not for the pipelines with 28,61,29,61,61: no
+# captured draw uses one. Not run in the game yet; second-eye build only.
+solids     4  512    c9,c13                                               unnamed@28,28,29,28,26
 # Hair in the second eye. Its shaders take a place relative to the camera, from row 0 of the main block, which moves, and ask the hair's own
 # shadow maps with matrices made for the unmoved one: r22-85 is 16 matrices of four rows, and each row's w gets (x, y, z) . right * distance.
 # Static: the same rows and the same sum in all variants (docs/ANVIL12_VIEW.md, "Hair too bright in the right eye"). hairlight is the

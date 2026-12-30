@@ -464,7 +464,7 @@ Built 2026-12-28. Everything that changes the picture is off by default. It has 
   - **The lamps get their own frame's camera** (*captured, static*). In all 13 captured frames with such copies they are in the submission that also holds all 200 to 216 blocks of the main view's size, and no earlier submission of the frame has one.
     The DLL reads all blocks of a submission before it moves anything, so a turn doesn't give lamps the last frame's direction, although their copies come first in the list. If a frame were ever split differently, they would get it; nothing in the log would say so.
 - **Group `tiles`:** the rule for `DeferredLightingTilingClassifier*` alone, taken out of `light`. It is the candidate for the dark squares.
-- **Group `debris`:** rows 9 and 13 of `b0/space4` for one solid draw without a name, chosen by its shader's digest. *Captured:* it draws into the G-buffer in a pass of its own, 2 to 8 times a frame, and is the only such draw whose matrix carries an object, so neither `main` nor the search moves it. Its matrices are those of transparent particle draws of the same frame.
+- **Group `debris`:** rows 9 and 13 of `b0/space4` for one solid draw without a name, chosen by its shader's digest. *Captured:* it draws into the G-buffer in a pass of its own, 2 to 8 times a frame, and its matrix carries an object, so neither `main` nor the search moves it. It isn't the only such draw, as this page said until dev.8: see "Cannonballs and gulls". Its matrices are those of transparent particle draws of the same frame.
   **That it is the dark flying debris is inferred, and one thing doesn't fit:** it has the motion target bound, but at the chips' pixels r19's motion texture holds what is around them. In two captures it doesn't occur. The rule takes this shader out of the group `materials`.
 - **3D that can't start is given up after three attempts.** Each made all copies again (197 ms in r19), about every 10 s. Switching it off and on starts anew. *Tested in software.*
 
@@ -794,6 +794,27 @@ Reading those shaders would settle it without a run: about 20 pipelines, whose s
 
 **Rain is solved, the dark debris isn't** (*live, r19, 0.065 m*). With `particles` 82 blocks a frame move and near streaks shift by up to about 45 pixels. It also takes away most of the white splashes that only the right eye had: they had stayed at the left eye's place while the rail and Edward moved, so nothing hid them any more (inferred). Some are left, for another reason: "White splashes in the right eye" below.
 The dark flying pieces shifted by 0 pixels in four of four places. **With the group `debris` they shift by about 5 pixels** (*live, r21*).
+
+### Cannonballs and gulls: solid things with a camera of their own (group `solids`, dev.9)
+
+**Seen by the person** (2026-12-29, playing dev.8): the depth of the gulls on a dock is wrong. *Measured* in a recording of both eyes at 3840x2160, 0.065 m, screen at 4 m:
+
+| what | offset between the eyes |
+|---|---|
+| infinity: each eye's picture is moved by 24 pixels (black columns at its edge) | 48 |
+| each group of gulls, near and far | 47 to 49 |
+| planks and edges of the dock under and beside them | 26 to 35 |
+| a crate farther away | 36 |
+
+So the gulls get the shift for the screen's distance and nothing of the eye's own place. In the lab's r25 the gulls of the game's benchmark have it too: 11.99 to 12.01 pixels in a picture 960 wide, as the cloud.
+
+- **The same fault on a draw we know** (*measured in r22's pair, no convergence*): cannonballs in flight, vertex shader `3703c3c6…`, have 0 pixels at 9.2 m (18 are due) and 0 at 31 m (5.5 are due). Nobody had noticed.
+- **Why** (*recorded, 44 frames of r18 to r26*): 14 vertex shaders without a name draw into the G-buffer with a block of 512 bytes in `b0/space4`: rows 0 to 3 the thing's place, from row 9 camera x place, from row 13 the same for the last frame. In all 1,605 such blocks row 9 is the main camera times rows 0 to 3. Three shaders have a place in it: the debris, which moves since dev.4, the cannonballs, and `72158dd2…`, which nobody has identified. In 11 it is the camera alone.
+- **Rule:** rows 9 and 13 for every unnamed draw with the G-buffer's formats, by kind, as for rain. A block without a matrix to clip space there stays as it is. dev.9 is dev.8's DLL with this rule and `solids` in `groups`.
+- *Tested in software* (`solids*` in `tools/lab/eyes-test`, with the shipped lines of the row list): a thing with a place in its block and one without are where a camera beside the left one sees them (at most 8 pixels differ), also when the group is switched on while the program runs. Without the group 1,220 pixels differ, with row 9 alone 4,400. **In the game** (*live, r29*): gulls have their depth with the group on (near ones about 4 to 18 m) and stand exactly at the clouds' distance with it off. Cannonballs haven't been seen in the game yet.
+- *Unknown:* which of these shaders draws the gulls. That it uses such a block follows from the rule's effect.
+- *Limit:* a G-buffer of the same formats for another camera (a mirror, a portrait) would be moved too. *Captured:* in 15 frames every such draw goes into one set of targets with one projection. The inventory is in no capture. Pipelines with a second set of formats (28,61,29,61,61) exist, but no captured draw uses one, so the rule leaves them out.
+- **Two gaps** (*captured, from the review*): one draw a frame into the main depth alone (`5029e63a…`, after the G-buffer) has such a block and no colour target, so no rule moves it; what it is isn't known. And two vertex shaders draw 20 to 56 times a frame into the G-buffer with 512 bytes in `b0/space3`, which the recordings leave out.
 
 - *Measured in r16's pairs:* at 0.01, 0.03 and 0.065 m every rain streak has a shift of exactly 0 pixels. What does shift there is rope.
 - *Static:* the game's own rain shaders (`DrawRainDrops…`, `DrawRainFlurry3D`) place a drop with row 32 of the main block, which moves. Drops drawn by them should have shifted. So the visible streaks probably come from the 44 unnamed particle draws (inferred). Which draw makes which streak isn't known.
