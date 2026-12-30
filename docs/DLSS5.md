@@ -1,14 +1,14 @@
 # DLSS 5 (3D-Guided Neural Rendering) in Origins
 
-Status, 2026-12-29: **a private test is decided and prepared. Nothing of DLSS 5 has run here yet, in a test program or in
-a game.** The test program has passed with a stand-in for NVIDIA's part, on a software driver, and Pharos has a switch
-that only a special build contains. The person who owns this project decided on 2026-12-29 that the
+Status, 2026-12-29: **DLSS 5 runs through NVIDIA's own driver core under Proton on Direct3D 12, in our test program on an
+RTX 5090. On Direct3D 11, which Origins uses, it is refused.** It has not run in a game yet. Pharos has a switch that only a
+special build contains; it is for Direct3D 11, so it can't work as it is. See "On the card". The person who owns this project decided on 2026-12-29 that the
 library from NVIDIA's RTX Remix may be used for a private test with Origins, although the licence doesn't clearly allow
 it, and that our own code and notes may be published. NVIDIA's libraries never go into this repository, a release or a
 package. A check that refuses us is reported, not got round.
 
 How each point was established: **documented** (NVIDIA's pages, repositories or staff), **static** (files read here,
-nothing run), **reported** (third parties, not checked here), **inferred** (our conclusion, untested).
+nothing run), **reported** (third parties, not checked here), **inferred** (our conclusion, untested), **measured** (our test program on the card).
 
 ## What it is
 
@@ -73,6 +73,8 @@ don't ask for that size.
 used an older library (310.8) and, for the first, driver 610.57.04. We have 310.9.16 and 620.85.02. We found no report of
 310.9.16 through the core under Proton, good or bad.
 
+Neither happened to us on Direct3D 12 (measured, "On the card"). We never ask for the scratch buffer's size.
+
 ## Prior art
 
 Many open projects exist, and most of them take the way past the core. Read on 2026-12-29, source or README; nothing of
@@ -93,8 +95,7 @@ theirs was run. "Ours to follow" means only that its way in is clean; code is co
 Also left out, unread: patchers, signature repairers, one-click installers of the leaked library, and ports of the
 extracted network to AMD, Intel or Apple.
 
-**Nobody we found calls it through the core on Direct3D 11.** Ours would be the first try, so a refusal there says
-nothing about Direct3D 12.
+**Nobody we found calls it through the core on Direct3D 11.** Our own try was refused (measured, "On the card").
 
 What they add to the call (reported, and consistent between Q2RTX-MOD, d2r-engine and Remix):
 
@@ -117,7 +118,7 @@ off by default and what it would fetch is unknown. GE-Proton11-12 has dxvk-nvapi
 
 Under Proton, DLSS 5 is **reported** to run on RTX 50 cards, through community tools. A crash in the calls it needs on
 vkd3d-proton was traced by its reporters to ReShade, not to Proton
-([dxvk-nvapi 393](https://github.com/jp7677/dxvk-nvapi/issues/393)). Nobody has checked it here.
+([dxvk-nvapi 393](https://github.com/jp7677/dxvk-nvapi/issues/393)). Our test program ran without a fault (measured).
 
 ## Fit with Origins
 
@@ -132,10 +133,11 @@ vkd3d-proton was traced by its reporters to ReShade, not to Proton
 The place would be between super resolution and the HUD, so the HUD stays untouched (inferred). Stereo would need one
 history and the full cost per eye. Our HDR output would need a second look, because Remix handles bright areas specially.
 
-Three routes, none tried on a card:
+Three routes:
 
-1. **NGX on Direct3D 11**, as Pharos calls super resolution. The simplest, if the exports work.
-2. **NGX on Direct3D 12** beside the game, as our frame generation does. This border is solved; it costs copies.
+1. **NGX on Direct3D 11**, as Pharos calls super resolution. Refused (measured).
+2. **NGX on Direct3D 12** beside the game, as our frame generation does. **The way to go**: the call works in the test program
+   (measured), and frame generation has solved the border. It costs copies, whose time isn't measured for this use.
 3. **NGX on Vulkan** on DXVK's device, which is what Remix does on Windows. Our Vulkan route for frame generation never
    wrote its picture under Proton (FRAME_GENERATION.md, "Vulkan route"), so this is the riskiest.
 
@@ -159,18 +161,44 @@ staged refusals were recognised. There, `tools/probe/neural_ngx_standin.cpp` sta
 each value is there with its type, and copies a part of the picture. That proves our side of the call as we understand it,
 nothing about NVIDIA's. The stand-in and NVIDIA's library never meet: the program ends if both are there.
 
+### On the card
+
+Measured on 2026-12-29 with the test program: RTX 5090, driver 620.85.02, GE-Proton11-12, library 310.9.16, through the
+driver's core under Pharos's application number. No fault in the kernel's log.
+
+**Direct3D 11: refused at "available".** The question for the requirements succeeds and says "supported", and NGX starts.
+Then the core reports `DLSSNR.Available` = 0 with `FeatureNotSupported` (0xBAD00001), and no newer driver needed. NGX gives no
+reason. Whether that is so on Windows too, or comes from Proton, is unknown. We didn't try to create the feature after that.
+
+**Direct3D 12: works.** Every step answers `Success`; creation takes about a quarter of a second.
+
+| Picture | Network | GPU time per frame | Memory, as the library says |
+| --- | --- | --- | --- |
+| 1280x720 | light (preset 2) | 1.3 ms | 291 MB |
+| 2560x1440 | light | 2.2 to 2.3 ms | 482 MB |
+| 3840x2160 | light | 4.0 to 4.2 ms | 807 MB |
+| 3840x2160 | full (preset 1) | 7.0 to 7.4 ms | 874 MB |
+
+Each time is the middle of 8 to 24 frames, without other load; the ranges are over the three models and the moving picture.
+Depth and motion had two thirds of the picture's size. The 4K times are near those TechSpot reported for the two networks.
+
+**The picture** (by eye, on one 1280x720 picture from Origins, enlarged for the bigger sizes): all pixels are written, nothing
+is broken, and the change is mild. It is mostly colour and contrast, and it isn't the same at every size: the first model made
+the sand paler at 1280x720 and yellower at 2560x1440. We see no new detail in face, cloth or stone. The mean change is 3 to 7
+of 255. The game's floating marker is changed too, so the HUD has to be drawn after it. At 2560x1440 the still picture went on
+getting darker after its first frame (mean brightness -2.0, then -4.3 of 255), so flicker needs a look in the game.
+
+**This is no verdict on the look**: the depth was made up, the picture was small and enlarged, and nothing moved as in a game.
+
 **In Pharos**, `src/neural/pass.cpp` puts DLSS 5 behind super resolution, before the HUD, on Direct3D 11. It is only in builds
 with `-DPHAROS_NEURAL=ON`, which `scripts/package` refuses; it works only in the lab, and only with `[neural] enabled=1`. The
-first refusal switches it off until the game ends. It compiles and has never run. `tools/lab/neural-mod` makes the folder for
+first refusal switches it off until the game ends. It compiles and has never run; since Direct3D 11 is refused, it would only
+switch itself off. `tools/lab/neural-mod` makes the folder for
 the lab, outside the repository.
 
 ## Next steps
 
-1. The test program on an RTX 50 card: Direct3D 11, then 12. An `OutOfDate` under Proton on both would end the clean way for
-   now, and be the finding.
-2. If one works, the switch in Origins in the lab, on and off, with times. If only Direct3D 12 works, the switch first needs
-   the bridge that our frame generation has.
-3. If both routes are refused: Hogwarts Legacy, unmodified, with its "Neural Rendering" option on and off, shows whether
-   card, driver and Proton can do it at all.
-4. A public release with DLSS 5 in it would need NVIDIA's SDK or its consent, or a user who brings the library; that is a
+1. Move the switch to Direct3D 12, over the bridge that our frame generation has; first with the stand-in in software.
+2. Origins in the lab with the switch on and off: pictures with the game's real depth and motion, frame times, flicker.
+3. A public release with DLSS 5 in it would need NVIDIA's SDK or its consent, or a user who brings the library; that is a
    separate decision.
