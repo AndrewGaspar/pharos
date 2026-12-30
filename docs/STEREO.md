@@ -1149,6 +1149,10 @@ The other passes with steps over the picture (static, from the shaders; Origins 
 | Motion blur | the motion as a share of the picture, times `AspectRatioAndStrength` | right, unless that follows the size: not known |
 | `OutlineParams`, `GaussianBlur*`, `StarFilterPass`, `FilterPass`, `CSFilterPass`, `RadialBlurPass` | shares of the picture | not known whether they run on the scene |
 
+How much the two that are left alone can show (estimated from the shaders, not seen): `SharpenPass` moves a pixel by at most a sixteenth of the step beside it, over one column of an eye 1920 wide, and a half side by side
+picture has no finer column to show; the smoothing takes four pixels in a row of a picture half the scene's size, at Quality 24 of the monitor's 3840 columns in place of 12 and weighted by distance and slope, so the soft dark in a corner
+runs a little wider sideways and doesn't cross an edge. Both should be hard to see.
+
 For those not known the lab's log has a line `stereo: blur HASH ...` with the engine's constants and the sizes of the pictures, once for each size. `tools/lab/world-look --on HOST blurs head.mode=off` looks at
 the save, the inventory and the hall with `window`, `width` without the cure, `width` with it, and `window` again.
 
