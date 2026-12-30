@@ -471,8 +471,17 @@ int over_the_bridge(const nr::Look& look, bool fences) {
     if (i + 1 == moving_frames) good &= judge("moving", p, got);
   }
   (void)bridge->times();
-  // Without a look in between: the times.
-  for (UINT i = 0; i < 64; ++i) run(picture, i == 0, 0, 0);
+  // Without a look in between: the times. The whole of it too, against the same frames without the bridge: Direct3D 11 may move a copy past a time stamp.
+  const auto whole = [&](auto&& frame) {
+    game.wait();
+    const double t = now();
+    for (UINT i = 0; i < 64; ++i) frame(i);
+    game.wait();
+    return (now() - t) / 64;
+  };
+  const double without = whole([&](UINT) { game.upload(0, picture), game.ctx->CopyResource(game.t[3].Get(), game.t[0].Get()); });
+  const double with = whole([&](UINT i) { run(picture, i == 0, 0, 0); });
+  printf("time of a whole frame: %.2f ms with the bridge, %.2f without\n", with, without);
   say("one picture");
   good &= judge("still", picture, game.result());
   printf("memory: the library says %.0f MB\n", double(bridge->memory()) / 1048576);

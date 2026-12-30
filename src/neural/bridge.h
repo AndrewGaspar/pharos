@@ -54,7 +54,8 @@ class Bridge {
  private:
   template <class T>
   using ComPtr = Microsoft::WRL::ComPtr<T>;
-  static constexpr int ring = 4;
+  // At most `ahead` frames wait for the GPU. A slot is used again only after twice that, when Direct3D 11 is surely past it too and its times can be read.
+  static constexpr int ahead = 4, ring = 2 * ahead;
   struct Shared {  // made by Direct3D 11, opened by Direct3D 12
     ComPtr<ID3D11Texture2D> t11;
     ComPtr<ID3D12Resource> t12;

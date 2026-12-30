@@ -175,7 +175,7 @@ value = 3
 effort = 4
 who = "unattended"
 blocked = "the private test in Origins"
-origins = { state = "missing", evidence = 'DLSS5.md "Direct3D 12: works."', note = "Private test with the library from NVIDIA's RTX Remix, which is never shipped. Measured 2026-12-29 in a test program on an RTX 5090: works on Direct3D 12 (4K in 4 ms, light network), refused on Direct3D 11, which the game uses. A lab-only switch goes over Direct3D 12; tested in software with a stand-in, without its fences. Not in the game yet.", todo = "the bridge with its fences on a card, the right input for the network, then on and off in the lab", blocked = "", doing = "worktree-agent-ae1e99236c4f351e6" }
+origins = { state = "missing", evidence = 'DLSS5.md "Direct3D 12: works."', note = "Private test with the library from NVIDIA's RTX Remix, which is never shipped. Measured 2026-12-29 in a test program on an RTX 5090: works on Direct3D 12 (4K in 4 ms, light network), refused on Direct3D 11, which the game uses. A lab-only switch goes over Direct3D 12; tested on an AMD card with a stand-in for NVIDIA's part. Not in the game yet.", todo = "the bridge on an RTX 50 card, the right input for the network, then on and off in the lab", blocked = "", doing = "worktree-agent-ae1e99236c4f351e6" }
 odyssey = { state = "missing", with = "origins" }
 valhalla = { state = "missing", with = "origins" }
 syndicate = { state = "missing", with = "origins" }

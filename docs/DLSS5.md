@@ -2,8 +2,8 @@
 
 Status, 2026-12-29: **DLSS 5 runs through NVIDIA's own driver core under Proton on Direct3D 12, in our test program on an
 RTX 5090. On Direct3D 11, which Origins uses, it is refused.** It has not run in a game yet. Pharos has a switch that only a
-special build contains; it now hands the picture to Direct3D 12 and back, and has only been tested in software, with a
-stand-in for NVIDIA's part ("The bridge"). The person who owns this project decided on 2026-12-29 that the
+special build contains; it now hands the picture to Direct3D 12 and back, and has only been tested with a stand-in for
+NVIDIA's part ("The bridge"). The person who owns this project decided on 2026-12-29 that the
 library from NVIDIA's RTX Remix may be used for a private test with Origins, although the licence doesn't clearly allow
 it, and that our own code and notes may be published. NVIDIA's libraries never go into this repository, a release or a
 package. A check that refuses us is reported, not got round.
@@ -216,13 +216,18 @@ Direct3D 11 waits on the GPU for the result, which it needs in the same frame.
 
 **In software** (measured 2026-12-29 with the stand-in, 1280x720 and 2560x1440, lavapipe): every moving frame came back as this frame's,
 bit for bit (within 1 of 255 for linear light); the two eyes kept a history each; a staged refusal left the picture unchanged.
-**The two fences between Direct3D 11 and 12 were not part of that**: the software driver can't share fences ("Shared fences
+**The two fences between Direct3D 11 and 12 were not part of that run**: the software driver can't share fences ("Shared fences
 not supported by Vulkan host"), so the test (`neural-test bridge-nofence`) waits on the processor instead, and says so in its log.
-The real fences, and all times of the ways there and back, are still untested.
+
+**On an AMD card with the real fences** (measured the same evening: Radeon 890M, RADV, GE-Proton11-12, the stand-in, once at 1280x720
+and once at 2560x1440): the same checks passed, without a word from the kernel about the card. At 2560x1440 a whole frame took
+3.4 ms with the bridge and 1.5 ms without, and 0.6 ms of the difference was the stand-in's own copying. The two ways took 0.16
+and 0.85 ms, the copies there 0.7 ms; the copy back shows 0.000 ms, so Direct3D 11 seems to do it outside the two time stamps, and
+only the whole frame is to be trusted for it. These are an integrated card's times; the RTX 5090's aren't measured.
 
 ## Next steps
 
-1. The bridge with its real fences: once on an AMD card with the stand-in, then on the RTX 5090 with the times of each way.
+1. The bridge on the RTX 5090 with NVIDIA's library, and the times of each way.
 2. The ten ways of feeding on the RTX 5090; the switch gets the one that is right.
 3. Origins in the lab with the switch on and off: pictures with the game's real depth and motion, frame times, flicker.
 4. A public release with DLSS 5 in it would need NVIDIA's SDK or its consent, or a user who brings the library; that is a

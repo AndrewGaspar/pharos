@@ -268,7 +268,7 @@ bool Bridge::run(ID3D11DeviceContext* ctx, const Frame11& f, const Look& look) {
   if (!converters(f.feed.as) || !share(color_, over, floats) || !share(result_, over, true) || !input(depth_, f.depth, true) || !input(motion_, f.motion) || !ensure(e, d.Width, d.Height, look)) return false;
   const int i = next_;
   auto& s = slot_[i];
-  if (!wait(s.done)) return refuse("waiting for the GPU", NVSDK_NGX_Result_Fail);
+  if (!wait(slot_[(i + ring - ahead) % ring].done)) return refuse("waiting for the GPU", NVSDK_NGX_Result_Fail);
   collect(i);
 
   // First the list, without telling anybody: if the call is refused here, nothing has been submitted and nobody waits for it.
