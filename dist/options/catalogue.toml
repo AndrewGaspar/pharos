@@ -71,7 +71,7 @@ options = []
 [[page]]
 id = "stereo"
 title = "Stereo 3D"
-options = ["stereo.mode", "stereo.output", "stereo.eye_size", "stereo.separation", "stereo.convergence", "stereo.swap",
+options = ["stereo.mode", "stereo.output", "stereo.eye_size", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap",
            "stereo.cursor", "stereo.aim_eye", "stereo.markers"]
 
 [[page.group]]
@@ -445,13 +445,13 @@ type = "enum"
 label = "Picture size per eye"
 help = "How large the game is drawn for each eye with half side by side; the upscaling quality is relative to it. The HUD and menus stay at full size."
 values = [
-  { value = "auto", label = "As the display shows it", help = "Half the width with half side by side, full size with full side by side." },
-  { value = "width", label = "Half the width", help = "Half the window's width and all of its height, 1920×2160 on a 4K display: what half side by side shows of it. Faster." },
+  { value = "auto", label = "Automatic", help = "What the display shows of it: half the width with half side by side, full size with full side by side." },
+  { value = "width", label = "Half the width", help = "Half the window's width and all of its height, 1920×2160 on a 4K display. Faster; only very fine lines are a little softer." },
   { value = "window", label = "Full", help = "As large as the window, and squeezed at the end." },
 ]
 level = "advanced"
 apply = "live"
-shipped = "window"
+shipped = "auto"
 
 [option."stereo.separation"]
 type = "float"
@@ -477,6 +477,18 @@ step = 0.25
 precision = 2
 apply = "live"
 shipped = "4"
+
+[option."stereo.max_crossed"]
+type = "float"
+label = "Close-up limit"
+help = "How far close-ups may come out of the screen, as a percentage of its width. When a cutscene or conversation goes nearer, the whole picture gets less depth until it fits. 0 = off."
+unit = "%"
+min = 0
+max = 10
+step = 0.5
+precision = 1
+apply = "live"
+shipped = "3"
 
 [option."stereo.swap"]
 type = "bool"

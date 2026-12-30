@@ -27,7 +27,7 @@ struct Rule {
     UINT from, to, step;
   };
   std::vector<Span> spans;
-  std::vector<UINT> clips;  // c0: a matrix to clip space starts there, and may carry an object. Not found by value: camera::clip_at
+  std::vector<UINT> clips;  // c0: a matrix to clip space starts there, and may carry an object. Not found by value: camera::clip_at. Of two in a rule, the second is the frame before's
   std::vector<Span> relatives;  // r22-85: rows of matrices that take a place relative to the camera. Not found by value: camera::relative_at
   bool look{};  // the group `look` never moves: such blocks are only written down when asked for (anvil12_eyes_record.cpp)
   bool allows(UINT row) const;                // a field that starts there
@@ -47,9 +47,19 @@ bool blurs(const std::vector<std::string>& digests);  // one of them belongs to 
 struct Slot {
   UINT base, space;
 };
-// Where this compute shader writes, if it is a pass of the particles' simulation ("watch particles <digest> u0/space5,u0/space3"); else empty.
-std::vector<Slot> simulates(const std::vector<std::string>& digests);
+// Where this compute shader writes, if it is a pass that may run once for both eyes: of the particles' simulation ("watch particles <digest>
+// u0/space5,u0/space3"), or one that lays out plants ("watch plants <digest> ..."), or decides which pieces of fine geometry are loaded ("watch
+// streaming <digest> ..."), or how bright the picture becomes ("watch exposure <digest> ..."); else empty.
+enum Kind : unsigned { splashes, plants, streaming, exposure, kinds };
+struct Once {
+  std::vector<Slot> writes;
+  Kind kind{};
+};
+// Where it writes, if it gives the same result for both eyes in any case, such as the skinning of figures ("watch same <digest> u0/space2"); else empty.
+std::vector<Slot> same(const std::vector<std::string>& digests);
+Once once(const std::vector<std::string>& digests);
 bool composes(const std::vector<std::string>& digests);  // this compute shader puts the HUD over the finished scene ("watch compose")
+bool draws_interface(const std::vector<std::string>& digests);  // one of them draws the HUD's elements ("watch interface")
 bool named(const std::vector<std::string>& digests);  // one of them is in the shader bank
 // Of a field found by value, what these rules let move and what has to stay. A matrix goes by the row it starts at. Planes are
 // found in groups that can run on into rows that aren't listed.

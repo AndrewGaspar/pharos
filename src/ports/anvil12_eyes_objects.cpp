@@ -166,6 +166,14 @@ std::string formats_of(const DXGI_FORMAT* f, UINT n) {  // 28,28,29,28,26
   for (UINT i = 0; i < n; ++i) text += (i ? "," : "") + std::to_string(int(f[i]));
   return text;
 }
+UINT bytes_of(DXGI_FORMAT f) {  // of what a vertex holds, for a layout that leaves the places to the runtime
+  switch (f) {
+    case DXGI_FORMAT_R32G32B32A32_FLOAT: case DXGI_FORMAT_R32G32B32A32_UINT: return 16;
+    case DXGI_FORMAT_R32G32B32_FLOAT: return 12;
+    case DXGI_FORMAT_R32G32_FLOAT: case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R16G16B16A16_UNORM: case DXGI_FORMAT_R32G32_UINT: return 8;
+    default: return 4;
+  }
+}
 void keep_shaders(const std::vector<D3D12_SHADER_BYTECODE>& shaders) {
   const auto folder = aco::out_dir() + L"\\shaders";
   CreateDirectoryW(folder.c_str(), nullptr);
@@ -185,18 +193,31 @@ bool asks_rays(const D3D12_SHADER_BYTECODE& code) {
     if (const size_t part = number(32 + i * 4); part + 16 <= code.BytecodeLength && !memcmp(at + part, "SFI0", 4)) return number(part + 8) & 0x100000;  // D3D_SHADER_REQUIRES_RAYTRACING_TIER_1_1
   return false;
 }
-void add_pipeline(void* object, const std::vector<D3D12_SHADER_BYTECODE>& shaders, const std::string& formats = "") {
+void add_pipeline(void* object, const std::vector<D3D12_SHADER_BYTECODE>& shaders, const std::string& formats = "", const D3D12_INPUT_LAYOUT_DESC& layout = {}) {
   auto* p = new Pipeline;
   std::vector<std::string> digests;
   for (const auto& s : shaders)
     if (auto name = digest(s); !name.empty()) digests.push_back(std::move(name));
-  p->rules = rows::of_shaders(digests, formats), p->blurs = rows::blurs(digests), p->composes = rows::composes(digests), p->simulates = rows::simulates(digests), p->rays = std::any_of(shaders.begin(), shaders.end(), asks_rays);
+  p->rules = rows::of_shaders(digests, formats), p->blurs = rows::blurs(digests), p->composes = rows::composes(digests), p->once = rows::once(digests), p->same = rows::same(digests), p->rays = std::any_of(shaders.begin(), shaders.end(), asks_rays);
   for (const auto* r : p->rules) p->spaces |= r->space < 64 ? UINT64(1) << r->space : 0;
   for (const auto& d : digests) p->shaders += (p->shaders.empty() ? "" : " ") + d;
+  if ((p->interface_ = rows::draws_interface(digests))) {
+    UINT next[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT]{};
+    for (UINT i = 0; i < layout.NumElements; ++i) {
+      const auto& e = layout.pInputElementDescs[i];
+      const UINT slot = std::min<UINT>(e.InputSlot, std::size(next) - 1), at = e.AlignedByteOffset == D3D12_APPEND_ALIGNED_ELEMENT ? next[slot] : e.AlignedByteOffset;
+      next[slot] = at + bytes_of(e.Format);
+      char text[160];
+      snprintf(text, sizeof(text), "%s[\"%.40s\",%u,%u,%u,%u,%u]", i ? "," : "", e.SemanticName, e.SemanticIndex, UINT(e.Format), at, e.InputSlot, e.InstanceDataStepRate);
+      p->layout += text;
+      if (!_stricmp(e.SemanticName, "TEXCOORD") && e.SemanticIndex == 1 && !slot && e.Format == DXGI_FORMAT_R32_UINT) p->element = at;
+    }
+    p->layout = "[" + p->layout + "]";
+  }
   if (g_set.shaders && formats == "28,28,29,28,26" && !rows::named(digests)) keep_shaders(shaders);
   if (!g_pipelines.set(object, p)) EYES_NOTE("too many pipelines");
 }
-std::vector<D3D12_SHADER_BYTECODE> shaders_in(const D3D12_PIPELINE_STATE_STREAM_DESC& d, std::string& formats) {
+std::vector<D3D12_SHADER_BYTECODE> shaders_in(const D3D12_PIPELINE_STATE_STREAM_DESC& d, std::string& formats, D3D12_INPUT_LAYOUT_DESC& layout) {
   std::vector<D3D12_SHADER_BYTECODE> shaders;
   const auto* at = static_cast<const BYTE*>(d.pPipelineStateSubobjectStream);
   const auto* end = at + d.SizeInBytes;
@@ -219,7 +240,10 @@ std::vector<D3D12_SHADER_BYTECODE> shaders_in(const D3D12_PIPELINE_STATE_STREAM_
       case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER: size = sizeof(D3D12_RASTERIZER_DESC); break;
       case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL: size = sizeof(D3D12_DEPTH_STENCIL_DESC); break;
       case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1: size = sizeof(D3D12_DEPTH_STENCIL_DESC1); break;
-      case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT: size = sizeof(D3D12_INPUT_LAYOUT_DESC), align = 8; break;
+      case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT:
+        size = sizeof(D3D12_INPUT_LAYOUT_DESC), align = 8;
+        layout = *reinterpret_cast<const D3D12_INPUT_LAYOUT_DESC*>(at + 8);
+        break;
       case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS: {
         size = sizeof(D3D12_RT_FORMAT_ARRAY);
         const auto& f = *reinterpret_cast<const D3D12_RT_FORMAT_ARRAY*>(at + sizeof(T));
@@ -406,7 +430,7 @@ bool second_heap(Descriptors& h) {
 void add_library(ID3D12PipelineLibrary* library) {
   EYES_AFTER(library, ID3D12PipelineLibrary, LoadGraphicsPipeline,
              [](ID3D12PipelineLibrary*, HRESULT hr, LPCWSTR, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* d, REFIID, void** out) {
-               if (auto* p = made<void>(hr, out)) add_pipeline(p, {d->VS, d->PS, d->DS, d->HS, d->GS}, formats_of(d->RTVFormats, std::min(d->NumRenderTargets, 8u)));
+               if (auto* p = made<void>(hr, out)) add_pipeline(p, {d->VS, d->PS, d->DS, d->HS, d->GS}, formats_of(d->RTVFormats, std::min(d->NumRenderTargets, 8u)), d->InputLayout);
              });
   EYES_AFTER(library, ID3D12PipelineLibrary, LoadComputePipeline,
              [](ID3D12PipelineLibrary*, HRESULT hr, LPCWSTR, const D3D12_COMPUTE_PIPELINE_STATE_DESC* d, REFIID, void** out) {
@@ -417,9 +441,10 @@ void add_library(ID3D12PipelineLibrary* library) {
     EYES_AFTER(newer.Get(), ID3D12PipelineLibrary1, LoadPipeline,
                [](ID3D12PipelineLibrary1*, HRESULT hr, LPCWSTR, const D3D12_PIPELINE_STATE_STREAM_DESC* d, REFIID, void** out) {
                  std::string formats;
+                 D3D12_INPUT_LAYOUT_DESC layout{};
                  if (auto* p = made<void>(hr, out)) {
-                   const auto shaders = shaders_in(*d, formats);
-                   add_pipeline(p, shaders, formats);
+                   const auto shaders = shaders_in(*d, formats, layout);
+                   add_pipeline(p, shaders, formats, layout);
                  }
                });
 }
@@ -577,13 +602,22 @@ HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* 
   r.written = true;
   return hr;
 }
-std::atomic<unsigned> g_fed{};
+std::atomic<unsigned> g_fed{}, g_left_shared{};
+unsigned left_shared() { return g_left_shared.exchange(0); }
 void feeds(ID3D12Resource* to, ID3D12Resource* from) {
   constexpr UINT64 most = 16 << 20;
   auto* t = res_of(to);
   if (!t || !t->va || t->writable || t->fed || t->upload || t->cpu) return;
   if (from)
     if (auto* f = res_of(from); !f || !(f->writable || f->fed)) return;
+  // What figures' skinning has written is the same for both eyes. A buffer that is filled from it once stays shared: a copy for the right eye would mean that
+  // the eye starts again, flat for 0.3 s. If it is filled in another frame too, somebody may still have to read the old content, so it gets one after all.
+  if (from && res_of(from)->same) {
+    unsigned before = 0;
+    const unsigned now = g_frame + 1;
+    if (t->filled.compare_exchange_strong(before, now)) return void(++g_left_shared);
+    if (before == now) return;
+  }
   if (t->size > most) return EYES_NOTE("a buffer of more than 16 MB is filled from one that the GPU writes: both eyes share it");
   if (t->fed.exchange(true)) return;
   ++g_fed;
@@ -793,7 +827,7 @@ void hook_device(D* device) {
       if (auto* r = made<ID3D12RootSignature>(hr, out)) add_root(r, bytes, n);
     });
     ON(CreateGraphicsPipelineState, [](D*, HRESULT hr, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* d, REFIID, void** out) {
-      if (auto* p = made<void>(hr, out)) add_pipeline(p, {d->VS, d->PS, d->DS, d->HS, d->GS}, formats_of(d->RTVFormats, std::min(d->NumRenderTargets, 8u)));
+      if (auto* p = made<void>(hr, out)) add_pipeline(p, {d->VS, d->PS, d->DS, d->HS, d->GS}, formats_of(d->RTVFormats, std::min(d->NumRenderTargets, 8u)), d->InputLayout);
     });
     ON(CreateComputePipelineState, [](D*, HRESULT hr, const D3D12_COMPUTE_PIPELINE_STATE_DESC* d, REFIID, void** out) {
       if (auto* p = made<void>(hr, out)) add_pipeline(p, {d->CS});
@@ -855,9 +889,10 @@ void hook_device(D* device) {
     if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&d2))))
       EYES_AFTER(d2.Get(), ID3D12Device2, CreatePipelineState, [](ID3D12Device2*, HRESULT hr, const D3D12_PIPELINE_STATE_STREAM_DESC* d, REFIID, void** out) {
         std::string formats;
+        D3D12_INPUT_LAYOUT_DESC layout{};
         if (auto* p = made<void>(hr, out)) {
-          const auto shaders = shaders_in(*d, formats);
-          add_pipeline(p, shaders, formats);
+          const auto shaders = shaders_in(*d, formats, layout);
+          add_pipeline(p, shaders, formats, layout);
         }
       });
     ComPtr<ID3D12Device4> d4;

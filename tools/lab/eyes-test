@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks the shared base for a second eye (docs/STEREO_PLAN.md, milestones 1 to 3) without a game: headless, under Wine
 # with Proton's vkd3d and DXVK. Every test has runs that must fail, made by switching one part of the base off.
-#   [EYES_BY=lab] GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames|hud|mod] [build dir]        PROTON=<Proton folder>  WINE=<wine>
+#   [EYES_BY=lab] GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames|number|hud|mod] [build dir]        PROTON=<Proton folder>  WINE=<wine>
 # software is the default and has to pass first; a card then gets the runs that must succeed, and the kernel's log is read after
 # each of them (tools/lab/gpu-guard). A run that doesn't finish ends the test, and its folder stays.
 set -euo pipefail
@@ -14,7 +14,7 @@ if [[ -z ${EYES_TEST_INNER:-} ]]; then
   exit 0
 fi
 source "$(dirname "$0")/gpu-guard"; gpu_choose
-what=all; case ${1:-} in picture|load|frames|hud|mod) what=$1; shift;; esac
+what=all; case ${1:-} in picture|load|frames|number|hud|mod) what=$1; shift;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
 dxc=$root/third_party/dxc-1.10.2611
 [[ -x $dxc/bin/dxc ]] || { echo "FAILED: no DirectX shader compiler: run scripts/fetch-dxc"; exit 1; }
@@ -22,7 +22,7 @@ proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x8
 lib=$proton/files/lib/wine; wine=${WINE:-wine}
 [[ -d $lib/vkd3d-proton && -d $lib/dxvk ]] || { echo "FAILED: no vkd3d-proton and DXVK in $proton"; exit 1; }
 work=$build/eyes-test; mkdir -p "$work/shaders"
-for x in cull:cs shade:cs pattern:cs remember:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps depths:cs drop_clear:cs drop_update:cs drop_birth:cs drop_light:cs drop:vs temporal:cs between:cs compose:cs stamp:cs; do
+for x in cull:cs shade:cs pattern:cs remember:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps depths:cs drop_clear:cs drop_update:cs drop_birth:cs drop_light:cs drop:vs temporal:cs between:cs compose:cs stamp:cs solid:vs solid_pixel:ps element_corner:vs element_pixel:ps plant_start:cs plant:cs plant_gone:cs stream_start:cs stream_decide:cs stream_load:cs stream_show:cs expose_measure:cs expose_last:cs expose:cs exposed:ps planted:vs skin:cs; do
   LD_LIBRARY_PATH=$dxc/lib "$dxc/bin/dxc" -nologo -T "${x#*:}_6_5" -E "${x%:*}" -Fo "$work/shaders/${x%:*}.dxil" "$root/tools/probe/anvil12_eyes.hlsl"
 done
 export WINEPREFIX=$work/prefix WINEDEBUG=${WINEDEBUG:--all} VKD3D_DEBUG=${VKD3D_DEBUG:-err} DXVK_LOG_LEVEL=error DXVK_LOG_PATH=none
@@ -30,6 +30,7 @@ export VKD3D_LOG_FILE= VKD3D_SHADER_CACHE_PATH=0 WINEDLLOVERRIDES="d3d12,d3d12co
 unset WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE QUIVER_DISPLAY_STEREO QUIVER_DISPLAY_MODE  # never this machine's own windows
 trap '"${wine}server" -k 2>/dev/null || true' EXIT
 if [[ ! -e $work/prefix/.eyes-test ]]; then
+  rm -rf -- "${work:?}/prefix"  # one that a stopped run has left half made can't be finished
   "$wine" wineboot -i >/dev/null 2>&1
   "$wine" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d x11 /f >/dev/null
   "${wine}server" -w; touch "$work/prefix/.eyes-test"
@@ -129,9 +130,57 @@ made_again() { local n; n=$(grep -c "the right eye's DLSS: Success" "$work/$1/an
 generated() {  # for frames() and hud()
   export EYES_SHOWN=1 EYES_DLSS=10 EYES_PACE=48 EYES_APART=0.1
   shown() { local name=$1 all code=0; shift; all=$(python3 -I "$root/tools/lab/eyes-generated" "$work/$name" "$@") || code=1; sed 's/^/  /' <<< "$all"; [[ $code == 0 || -n $broken ]] || ! slowed "$name" || code=0; return $code; }
+  # At least so many cameras compared with EYES_APART and EYES_SCREEN, which have to say what the settings do, and none off. Not asked of frames-shared, whose eyes share
+  # a history on purpose.
   cameras() { local n off; read -r n off <<< "$(sed -n 's/.*; \([0-9]*\) cameras checked, off by at most \([0-9.]*\).*/\1 \2/p' "$work/$1/output.txt")"; [[ -n ${off:-} && $n -ge $2 ]] && awk "BEGIN {exit !($off < 0.0005)}"; }
   readout() { sed -n 's/.*frame generation in 3D: \(.*[^\r]\)\r*$/\1/p' "$work/$1/"{anvil12-eyes,sternlight}.log 2>/dev/null | paste -sd'|'; }
   on='stereo=1 after=40 distance=0.1 dlss=1 show=sbs hz=1000 generate=1'
+}
+# How many pictures are shown for each drawn one: changed on the way, and chosen by the mod. `number` runs these alone. tools/lab/auto-test has the rule itself.
+number_of_pictures() {
+  local on n; generated; export EYES_PACE=80
+  anew() { sed -n 's/^generator \([0-9]*\) made.*/\1/p' "$work/$1/output.txt" | tail -1; }  # how many generators were made, for both eyes
+  begun() { grep -c 'the history begins' "$work/$1/anvil12-eyes.log"; }
+  # From the settings, live. More than it was made for: it is made anew, once, and one drawn picture stands alone. Fewer, and up again: nothing of that.
+  EYES_SCRIPT='70:multiplier=6 104:multiplier=3 136:multiplier=5 168:multiplier=2 200:multiplier=4' run number-switched "$on multiplier=4" picture 240 0 eye
+  shown number-switched && shown number-switched --until 68 --multiplier 4 && shown number-switched --from 100 --until 103 --multiplier 6 && shown number-switched --from 122 --until 135 --multiplier 3 &&
+    shown number-switched --from 154 --until 167 --multiplier 5 && shown number-switched --from 186 --until 199 --multiplier 2 && shown number-switched --from 218 --multiplier 4 && shown number-switched --from 100 --between 2 6 --changes 4 4 &&
+    [[ $(anew number-switched) == 4 && $(begun number-switched) == 2 ]] || bad "the number of pictures changed on the way: $(anew number-switched) generators, the history began $(begun number-switched) times"
+  # The card makes no more than four between two: 6x becomes 5x.
+  EYES_NGX_MOST=4 run number-limited "$on multiplier=6" picture 120 0 eye
+  shown number-limited --multiplier 5 && [[ $(readout number-limited) == *'now|on, 5x' ]] || bad "more pictures are asked for than the card makes: $(readout number-limited)"
+  # A library that wants to be made for just the number: it is made anew for each, and generation goes on.
+  EYES_NGX_EXACT=1 EYES_SCRIPT='100:multiplier=2' run number-exact "$on multiplier=4" picture 170 0 eye
+  shown number-exact --short 1 && shown number-exact --short 1 --from 125 --multiplier 2 && said number-exact 'made anew for each number' && [[ $(readout number-exact) == *'now|on, 4x|on, 2x' ]] || bad "a generator that takes no smaller number ends generation: $(readout number-exact)"
+  # Chosen by the mod, for 100 pictures a second. The game has much to do, then little, then much: up to 5x or 6x at once, down one by one, and up. No history is lost on the way.
+  # First Reflex waits and tells how long, then we do, because the game doesn't wait for Reflex through us.
+  for n in 2 1; do
+    EYES_PACE=0 EYES_REFLEX=$n EYES_WORK='0:60 160:0 560:60' run number-auto-$n "${on/hz=1000/hz=100} multiplier=auto" picture 680 0 eye
+    shown number-auto-$n --cap 100 && shown number-auto-$n --from 46 --between 2 6 --changes 3 9 --ends 5 6 && shown number-auto-$n --from 150 --until 160 --between 5 6 && shown number-auto-$n --from 520 --until 560 --between 2 4 && [[ $(anew number-auto-$n) == 2 && $(begun number-auto-$n) == 1 ]] ||
+      bad "the number that the mod chooses is wrong, or changes cost the history: $(readout number-auto-$n)"
+    grep -aoE '[0-9]x instead of .*' "$work/number-auto-$n/anvil12-eyes.log" | sed 's/^/    /'
+  done
+  said number-auto-2 'the game waits for Reflex through us' && said number-auto-2 "Reflex gives each of the game's frames at least" && ! said number-auto-1 "Reflex gives each of the game's frames at least" || bad "Reflex waits though nobody could tell for how long, or doesn't"
+  # Its limits, live.
+  EYES_PACE=0 EYES_WORK='0:60' EYES_SCRIPT='200:count_max=3' run number-auto-limits "${on/hz=1000/hz=100} multiplier=auto count_min=3 count_max=4" picture 280 0 eye
+  shown number-auto-limits --from 46 --until 198 --between 3 4 --changes 1 1 && shown number-auto-limits --from 220 --multiplier 3 || bad "the limits of the automatic choice don't hold"
+  # Between a number and the mod's choice; 3D off and on; another size for DLSS; other buffers of the swapchain.
+  EYES_WORK='0:60' EYES_PACE=0 EYES_SCRIPT='100:multiplier=2 140:multiplier=auto 260:multiplier=6 300:multiplier=auto' run number-auto-own "${on/hz=1000/hz=100} multiplier=auto" picture 340 0 eye
+  shown number-auto-own && shown number-auto-own --from 118 --until 139 --multiplier 2 && shown number-auto-own --from 46 --between 2 6 && shown number-auto-own --from 278 --until 299 --multiplier 6 && [[ $(anew number-auto-own) == 2 ]] || bad "to and fro between a number and the mod's own choice"
+  EYES_WORK='0:60' EYES_PACE=0 EYES_SCRIPT='120:stereo=0 160:stereo=1' run number-auto-3d "${on/hz=1000/hz=100} multiplier=auto" picture 320 0 eye
+  shown number-auto-3d --missing 1 && shown number-auto-3d --from 142 --until 158 --multiplier 1 && shown number-auto-3d --from 240 --between 2 6 --ends 5 6 && said number-auto-3d 'all copies given back' || bad "3D off and on while the mod chooses"
+  for n in SMALLER RESIZE; do
+    export EYES_$n=120
+    EYES_WORK='0:60' EYES_PACE=0 run number-auto-${n,,} "${on/hz=1000/hz=100} multiplier=auto" picture 240 0 eye
+    shown number-auto-${n,,} && shown number-auto-${n,,} --from 146 --between 4 6 --ends 5 6 || bad "a new size while the mod chooses (EYES_$n)"
+    unset EYES_$n
+  done
+  grep -q 'motion 576x328' "$work/number-auto-smaller/output.txt" || bad "DLSS had no new size: that run shows nothing"
+  if [[ $GPU == software ]]; then
+    EYES_SMALLER=90 EYES_SCRIPT='60:multiplier=6 75:multiplier=2 80:multiplier=auto' gpu_validated run number-validated "$on multiplier=4" picture 110 0 eye || bad "the validated run with changing numbers"
+    states number-validated
+  fi
+  unset EYES_SHOWN EYES_DLSS EYES_PACE EYES_APART
 }
 # [fg] hudless=1: the generator gets the picture without the HUD, which is put over its pictures afterwards. `hud` runs these alone.
 hud() {
@@ -192,13 +241,29 @@ frames() {
     cameras "frames-${n}x" 200 || bad "the generator is told of a wrong camera at ${n}x"
   done
   [[ $(grep -c '^generator .* made: 320x360, motion 640x360, format 28, 3 between' "$work/frames-4x/output.txt") == 2 ]] || bad "not one generator for each eye, of its size"
+  # 5x and 6x. The software driver gets more time for a frame, because it makes ten pictures in it and looks at six.
+  for n in 5 6; do
+    EYES_PACE=80 run "frames-${n}x" "$on multiplier=$n" picture 160 0 eye
+    shown "frames-${n}x" --multiplier $n --gaps .25 && cameras "frames-${n}x" 200 && ! said "frames-${n}x" 'frames behind' && [[ $(left "frames-${n}x") == "$(left frames-none)" ]] || bad "at ${n}x the pictures are wrong, uneven or change the eyes"
+  done
+  [[ $(grep -c '^generator .* 5 between' "$work/frames-6x/output.txt") == 2 ]] || bad "at 6x there isn't one generator for each eye, for five pictures"
   # The camera stands: a generated picture is the drawn one, on each side. With a screen 2 m away motion and depth have to move by 11 pixels, as the picture does.
   EYES_FREEZE=1 EYES_SCREEN=2 EYES_CHECK=11 run frames-still "$on multiplier=4 convergence=2" picture 120 0 eye
-  shown frames-still --multiplier 4 --marked 600 && cameras frames-still 100 || bad "motion, depth or camera don't belong to the picture that is moved for the screen's distance"
+  shown frames-still --multiplier 4 || bad "with a standing camera at 4x a picture is missing or in the wrong place"
+  shown frames-still --marked 600 && cameras frames-still 100 || bad "motion, depth or camera don't belong to the picture that is moved for the screen's distance"
+  # The screen comes nearer on the way, so the picture is shifted further from one frame to the next, as when a lens zooms. That is no reason to begin anew.
+  EYES_SCRIPT='80:convergence=1.25' EYES_FREEZE=1 EYES_SCREEN=2,1.25 EYES_CHECK=8888 run frames-nearer "$on multiplier=4 convergence=2" picture 160 0 eye
+  shown frames-nearer --multiplier 4 --marked 600 && cameras frames-nearer 200 || bad "when the picture is shifted further, motion, depth or camera are wrong, or generated pictures are missing"
+  [[ $(grep -c 'the history begins' "$work/frames-nearer/anvil12-eyes.log") == 1 ]] || bad "the history begins anew because the picture is shifted further"
+  # The same by the lens itself, as when the game zooms: evenly, to twice as long.
+  EYES_CUT=60:1:0:60:80:2 EYES_FREEZE=1 EYES_SCREEN=2 run frames-zoom "$on multiplier=4 convergence=2 max_crossed=0" picture 160 0 eye
+  shown frames-zoom --multiplier 4 && cameras frames-zoom 200 || bad "while the lens changes, the generator is told of a wrong camera, or generated pictures are missing"
+  [[ $(grep -c 'the history begins' "$work/frames-zoom/anvil12-eyes.log") == 1 ]] || bad "the history begins anew because the lens changes"
   EYES_FREEZE=1 run frames-frozen "$on multiplier=3" picture 140 0 eye  # DLSS's history comes to rest first
   shown frames-frozen --multiplier 3 --from 90 --still || bad "a generated picture isn't its eye's, or not on its eye's side"
   STEREO=$(printf '[stereo]\r\nmode=sbs\r\nseparation=50\r\nconvergence=2\r\nswap=1\r\n') EYES_FREEZE=1 EYES_SCREEN=2 EYES_CHECK=11 run frames-swapped "after=40 dlss=1 hz=1000 generate=1 multiplier=2" picture 120 0 eye
-  shown frames-swapped --multiplier 2 --marked 600 && cameras frames-swapped 100 || bad "with the eyes on the other sides a generator gets the wrong half"
+  shown frames-swapped --multiplier 2 || bad "with the eyes on the other sides a picture is missing or in the wrong place"
+  shown frames-swapped --marked 600 && cameras frames-swapped 100 || bad "with the eyes on the other sides a generator gets the wrong half"
   # The game's own menu decides, and the game's own call to Reflex carries the time that a frame has to take. Its generator gets no work.
   EYES_MENU='20:2 90:4 130:0' EYES_REFLEX=1 run frames-menu "$on" picture 160 0 eye
   { shown frames-menu --multiplier 2 --until 90 && shown frames-menu --multiplier 4 --from 92 --until 130 && shown frames-menu --multiplier 1 --from 131; } || bad "the game's menu doesn't decide how many pictures are generated"
@@ -207,8 +272,10 @@ frames() {
   shown frames-capped --multiplier 2 --cap 30 --gaps .25 || bad "the game isn't held back to what the display can show"
   grep -q 'Reflex, frame [0-9]*: at least 67000 us' "$work/frames-capped/output.txt" && grep -q 'Reflex, frame 0: at least 1000 us' "$work/frames-capped/output.txt" || bad "Reflex isn't told how long a frame has to take: $(grep '^Reflex' "$work/frames-capped/output.txt" | tr -d '\r' | paste -sd' ')"
   # As fast as it goes: nothing gets out of order, and no drawn picture is left out.
-  EYES_PACE=0 run frames-fast "$on multiplier=4" picture 400 0 eye
-  shown frames-fast || bad "in haste the pictures come in the wrong order"
+  for n in 4 6; do
+    EYES_PACE=0 run frames-fast-$n "$on multiplier=$n" picture 400 0 eye
+    shown frames-fast-$n || bad "in haste the pictures come in the wrong order at ${n}x"
+  done
   # Changes on the way. The first drawn picture after each is shown without generated ones: there is no history yet.
   EYES_RESIZE=80 run frames-resized "$on multiplier=4" picture 160 0 eye
   shown frames-resized --multiplier 4 --from 104 && grep -q 'made: 288x360' "$work/frames-resized/output.txt" && [[ $(left frames-resized) == "$(left frames-none)" ]] || bad "another size of the swapchain disturbs the generated frames"
@@ -216,8 +283,8 @@ frames() {
   shown frames-3d-off --multiplier 1 --from 102 --until 118 && shown frames-3d-off --multiplier 4 --from 190 && [[ $(grep -c '^generator' "$work/frames-3d-off/output.txt") == 4 ]] || bad "3D switched off and on: the generated frames are wrong"
   EYES_SCRIPT='80:generate=0 120:generate=1' run frames-off "$on multiplier=4" picture 200 0 eye
   shown frames-off --multiplier 1 --from 98 --until 120 && shown frames-off --multiplier 4 --from 146 && [[ $(grep -c '3D goes off\|starts again' "$work/frames-off/anvil12-eyes.log") == 0 ]] || bad "generation switched off and on again is wrong, or 3D suffers"
-  EYES_SCRIPT='80:distance=0.2' run frames-moved "$on multiplier=4" picture 160 0 eye
-  shown frames-moved && shown frames-moved --multiplier 4 --from 102 && [[ $(grep -c 'the history begins' "$work/frames-moved/anvil12-eyes.log") == 2 ]] || bad "after a change of distance the history doesn't begin anew"
+  EYES_APART=0.1,0.2 EYES_SCRIPT='80:distance=0.2' run frames-moved "$on multiplier=4" picture 160 0 eye
+  shown frames-moved && shown frames-moved --multiplier 4 --from 102 && [[ $(grep -c 'the history begins' "$work/frames-moved/anvil12-eyes.log") == 2 ]] && cameras frames-moved 200 || bad "after a change of distance the history doesn't begin anew"
   # A load: the right eye starts again for new buffers; and frames without DLSS, as in a menu.
   EYES_NEW=80 run frames-again "$on multiplier=4" picture 200 0 eye
   said frames-again 'the right eye starts again' && shown frames-again --multiplier 4 --from 150 || bad "after the right eye has started again the generated frames are wrong"
@@ -230,7 +297,7 @@ frames() {
   shown frames-fails --multiplier 1 && [[ $(left frames-fails) == "$(left frames-none)" && $(readout frames-fails) == *"now|off: DLSS Frame Generation didn't start" ]] && ! said frames-fails '3D goes off' || bad "a generator that can't be made takes 3D with it, or nobody hears of it: $(readout frames-fails)"
   EYES_NGX_STOPS=101 EYES_SCRIPT='100:generate=0 130:generate=1' run frames-stops "$on multiplier=4" picture 200 0 eye
   shown frames-stops --short 1 --multiplier 4 --from 150 && [[ $(readout frames-stops) == *'now|on, 4x|off: DLSS Frame Generation has stopped|off|on, 4x' ]] && ! said frames-stops '3D goes off' || bad "a generator that fails on the way isn't left out and tried again: $(readout frames-stops)"
-  EYES_NGX_MOST=1 run frames-most "$on multiplier=4" picture 120 0 eye
+  EYES_NGX_MOST=1 run frames-most "$on multiplier=6" picture 120 0 eye
   shown frames-most --multiplier 2 || bad "more pictures are asked for than NVIDIA's library makes"
   # Together with one simulation of splashes for both eyes: the eyes are the same with and without generated frames, also after 3D was off.
   export EYES_PARTICLES=1
@@ -245,6 +312,7 @@ frames() {
   unset EYES_PARTICLES; rules=("$main" "$eye")
   # The program ends while pictures are still to be shown, without giving back the swapchain. In all runs before it was given back first.
   EYES_QUIT=2 run frames-quit "$on multiplier=4" picture 90 0 eye
+  EYES_QUIT=2 EYES_WORK='0:60' EYES_PACE=0 run frames-quit-auto "${on/hz=1000/hz=100} multiplier=auto" picture 160 0 eye
   # The game starts with its own generator on: Streamline's is between the game and the window, brings the finished picture on its own queue, and presents
   # from the game's thread or from another. Ours lies under it, takes the number of pictures from the game's menu, and its own queues aren't repeated.
   for n in 1 2; do
@@ -276,11 +344,12 @@ frames() {
   EYES_RAYS=80 EYES_RAYS_END=90 run frames-rays "$on multiplier=4 tracing=0" picture 160 0 eye
   shown frames-rays && shown frames-rays --until 78 --multiplier 4 && shown frames-rays --from 82 --until 90 --multiplier 1 && ! said frames-rays 'frames behind' || bad "ray tracing that begins disturbs the generated frames"
   # The mod's own switch, with the names that all games share. Without 3D nothing is generated.
-  EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod 'mode=sbs tracing=1 groups=main,own after=40 enabled=1\ntarget_hz=1000 multiplier=0' picture 160 0 eye
-  shown frames-mod --multiplier 1 --from 50 --until 58 && shown frames-mod --multiplier 3 --from 64 && [[ $(readout frames-mod) == *'on, 3x' ]] || bad "the mod with its own switch doesn't generate what the game's menu says: $(readout frames-mod)"
+  # At the distance and with the screen that are shipped, so the generator's cameras are looked at here too.
+  EYES_APART=0.065 EYES_SCREEN=4 EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod 'mode=sbs tracing=1 groups=main,own after=40 enabled=1\ntarget_hz=1000 multiplier=0' picture 160 0 eye
+  shown frames-mod --multiplier 1 --from 50 --until 58 && shown frames-mod --multiplier 3 --from 64 && cameras frames-mod 180 && [[ $(readout frames-mod) == *'on, 3x' ]] || bad "the mod with its own switch doesn't generate what the game's menu says: $(readout frames-mod)"
   # As on Quiver's page: its own multiplier, live, with the game's own generation off in the menu.
-  EYES_SCRIPT='100:fg.multiplier=3' MOD=1 EYES_INI=sternlight.ini run frames-mod-own 'mode=sbs tracing=1 groups=main,own after=40 enabled=1\ntarget_hz=1000 multiplier=2' picture 160 0 eye
-  shown frames-mod-own --multiplier 2 --from 60 --until 99 && shown frames-mod-own --multiplier 3 --from 120 && [[ $(readout frames-mod-own) == *'on, 2x|on, 3x' ]] || bad "the mod doesn't follow the multiplier of its own settings: $(readout frames-mod-own)"
+  EYES_APART=0.065 EYES_SCREEN=4 EYES_SCRIPT='100:fg.multiplier=3' MOD=1 EYES_INI=sternlight.ini run frames-mod-own 'mode=sbs tracing=1 groups=main,own after=40 enabled=1\ntarget_hz=1000 multiplier=2' picture 160 0 eye
+  shown frames-mod-own --multiplier 2 --from 60 --until 99 && shown frames-mod-own --multiplier 3 --from 120 && cameras frames-mod-own 200 && [[ $(readout frames-mod-own) == *'on, 2x|on, 3x' ]] || bad "the mod doesn't follow the multiplier of its own settings: $(readout frames-mod-own)"
   EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod-off 'mode=sbs tracing=1 groups=main,own after=40' picture 160 0 eye
   shown frames-mod-off --multiplier 1 && said frames-mod-off '3D is on from frame' || bad "the mod generates frames though its switch is off"
   run frames-2d "stereo=0 dlss=1 generate=1 multiplier=4" picture 120 0 eye
@@ -292,7 +361,8 @@ frames() {
     EYES_FREEZE=1 EYES_SCREEN=2 EYES_CHECK=11 run frames-torn "$on multiplier=4 convergence=2 fault=torn" picture 120 0 eye
     shown frames-torn --multiplier 4 --marked 600 && bad "nobody notices that motion and depth aren't moved with the picture"
     broken=
-    EYES_NEW=60 EYES_RESIZE=70 gpu_validated run frames-validated "$on multiplier=4 convergence=2" picture 110 0 eye || bad "the validated run with generated frames"
+    EYES_SCREEN=2 EYES_NEW=60 EYES_RESIZE=70 gpu_validated run frames-validated "$on multiplier=4 convergence=2" picture 110 0 eye || bad "the validated run with generated frames"
+    cameras frames-validated 100 || bad "in the validated run the generator is told of a wrong camera"
     states frames-validated
   fi
   unset EYES_SHOWN EYES_DLSS EYES_PACE EYES_APART
@@ -382,15 +452,18 @@ mod() {
     bad "3D doesn't come back after the right eye stood still once: $(told mod-carried-once)"
   EYES_FSR=100 run mod-queue-other "mode=auto tracing=1 $settings" picture 200 0 eye
   said mod-queue-other "3D goes off: the game.s frame generation came on" || bad "the mod's 3D doesn't stop for another frame generator"
-  # An upscaler that the right eye has no copy of begins while 3D is on.
-  EYES_OTHER=100 run mod-upscaler "mode=auto tracing=1 $settings" picture 3000 0 eye
-  said mod-upscaler '3D goes off: DLSS draws, and the right eye has none' && [[ $(told mod-upscaler) == *'"code":"upscaler","text":"3D doesn'"'"'t work with this upscaler. It comes back'* ]] || bad "3D stays on with an upscaler that draws for one eye only"
+  # An upscaler that the right eye has no copy of begins while 3D is on. Quiver gets the sentence 5 s later (FlatNotice), so the frames have a pace:
+  # without one a fast card is through before that.
+  EYES_OTHER=100 EYES_PACE=4 run mod-upscaler "mode=auto tracing=1 $settings" picture 3000 0 eye
+  said mod-upscaler '3D goes off: DLSS draws, and the right eye has none' || bad "3D stays on with an upscaler that draws for one eye only"
+  [[ $(told mod-upscaler) == *'"code":"upscaler","text":"3D doesn'"'"'t work with this upscaler. It comes back'* ]] || bad "Quiver isn't told that this upscaler ended 3D: $(told mod-upscaler)"
   # A window that can't show a pair where it is: no second eye is drawn there. The compositor is a stand-in, and only Proton's Wine can reach its socket.
   hypr=$(mktemp -d); mkdir -p "$work/mod-elsewhere"
   # gamescope's Vulkan layer looks for its socket in the same folder as the mod looks for the compositor's.
   for socket in "$XDG_RUNTIME_DIR/${GAMESCOPE_WAYLAND_DISPLAY:-gamescope-0}"; do [[ ! -S $socket ]] || ln -s "$socket" "$hypr/"; done
   proton_wine() { WINEPREFIX=$work/prefix-proton WINESERVER=$proton/files/bin/wineserver "$@"; }
   if [[ ! -e $work/prefix-proton/.eyes-test ]]; then
+    rm -rf -- "${work:?}/prefix-proton"
     proton_wine "$proton/files/bin/wine" wineboot -i >/dev/null 2>&1
     proton_wine "$proton/files/bin/wine" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d x11 /f >/dev/null
     proton_wine "$proton/files/bin/wineserver" -w; touch "$work/prefix-proton/.eyes-test"
@@ -451,6 +524,7 @@ P
   if [[ -x $valve/files/bin/wine ]]; then
     valve_wine() { WINEPREFIX=$work/prefix-valve WINESERVER=$valve/files/bin/wineserver "$@"; }
     if [[ ! -e $work/prefix-valve/.eyes-test ]]; then
+      rm -rf -- "${work:?}/prefix-valve"
       valve_wine "$valve/files/bin/wine" wineboot -i >/dev/null 2>&1
       valve_wine "$valve/files/bin/wine" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d x11 /f >/dev/null
       valve_wine "$valve/files/bin/wineserver" -w; touch "$work/prefix-valve/.eyes-test"
@@ -465,12 +539,14 @@ P
 if [[ $what == mod ]]; then  # what these are compared with
   export EYES_DLSS=10; run dlss-plain none picture 200 0 eye; run dlss-beside none picture 200 0.1 eye; run dlss-beside-long none picture 260 0.1 eye
 fi
-if [[ $what == frames || $what == hud || $what == mod ]]; then
-  $what; [[ $fail == 0 ]] || exit 1
+if [[ $what == frames || $what == number || $what == hud || $what == mod ]]; then
+  if [[ $what == number ]]; then number_of_pictures; else $what; fi; [[ $fail == 0 ]] || exit 1
   [[ -z $invalid ]] && echo PASSED || echo "NOT JUDGED, repeat when the processor is up to speed:$invalid"
   exit 0
 fi
 if [[ $what != load ]]; then
+  # Which view a block belongs to: no graphics card, no Wine. CAPTURED="frame-1.txt ...": also the views of captured frames, none of which may change sides.
+  c++ -std=c++20 -O2 -I"$root/src" "$root/tools/probe/anvil12_camera_test.cpp" "$root/src/ports/anvil12_camera.cpp" -o "$work/camera-test" && "$work/camera-test" ${CAPTURED:-} || bad "another view is taken for the main camera's, or the main one isn't known"
   # From the start: one buffer is only known to need a copy after its first use, so the right eye starts anew at frame 7 with the
   # left one's history. That fades; the first three pictures are left out, in the runs that must fail too.
   run plain none picture 200 0 eye
@@ -610,8 +686,8 @@ if [[ $what != load ]]; then
   # What a rule alone can say: matrices to clip space that carry an object, for pipelines without a name by what they draw into; and a compute
   # pass whose result later draws read. The same matrix found by the search too must move once. Each group is switched off once.
   export EYES_MORE=1
-  every=main,own,lamps,mvpnow,mvpbefore,hairlight
-  rules=("$main" "$eye" 'unnamed@28 lamps 5 512 c12,16,c16,c28 lamp' "$(number precompute) mvpnow 5 512 20 precompute" "$(number precompute) mvpbefore 5 512 21 precompute" "$shade look 5 512 0 shade" "$shade hairlight 5 512 r22-25 shade")
+  every=main,own,lamps,mvpnow,mvpbefore,hairlight,blur
+  rules=("$main" "$eye" 'unnamed@28 lamps 5 512 c12,16,c16,c28 lamp' "$(number precompute) mvpnow 5 512 20 precompute" "$(number precompute) mvpbefore 5 512 21 precompute" "$shade look 5 512 0 shade" "$shade hairlight 5 512 r22-25 shade" "$shade blur 5 512 6 shade")
   run more-plain none picture 200 0 eye
   run more-beside none picture 200 0.1 eye
   run more-still "stereo=1 from_start=1 distance=0 groups=$every" picture 200 0 eye
@@ -622,11 +698,12 @@ if [[ $what != load ]]; then
   [[ $(left more) == "$(left more-unasked)" ]] || bad "recording a frame changes the left eye"
   same more more-beside 3 || bad "matrices that carry an object, or places from a compute pass, aren't the right eye's"
   said more 'eyes: lamps, row 28: no matrix to clip space, left alone' || bad "a row that holds no matrix isn't noticed"
+  said more 'left a block alone' && bad "an odd third row of a matrix, which no shader reads, keeps the whole block from moving"
   said more "its depth isn't the main projection's" && bad "a matrix with the main projection isn't recognised as one"
   said more 'a shared one .planted picture, a texture 64x36x1, format 28' || bad "the log doesn't name what only the left eye fills"
   python3 -I "$root/tools/lab/eyes-recorded" "$work/more" || bad "the recorded frame isn't what was drawn"
   if [[ $GPU == software ]]; then
-    for part in lamps mvpnow mvpbefore hairlight; do
+    for part in lamps mvpnow mvpbefore hairlight blur; do
       groups=$(tr , '\n' <<< "$every" | grep -vx "$part" | paste -sd,)
       run "more-without-$part" "stereo=1 from_start=1 distance=0.1 groups=$groups" picture 200 0 eye
       same "more-without-$part" more-beside 3 && bad "nobody notices that $part doesn't move"
@@ -639,6 +716,30 @@ if [[ $what != load ]]; then
     rules=("${kept[@]}")
   fi
   unset EYES_MORE; rules=("$main" "$eye")
+  # Things in the G-buffer whose own block holds the camera, with a place in it or without: Resynced's cannonballs. With the rule that is shipped, but for the
+  # slot: this program's block is in space 5.
+  export EYES_SOLIDS=1; now=main,own,particles,lamps,debris
+  mapfile -t shipped < <(sed -nE 's/^(solids|debris|particles) +4( +[0-9]+ +)(c[0-9c,]+) +(unnamed@[0-9,]+|[0-9a-f]{32}).*/\4 \1 5\2\3 \1/p' "$root/tools/probe/view-rows/resynced.txt")
+  [[ ${#shipped[@]} == 3 ]] || bad "not the rules that are expected: ${shipped[*]}"
+  rules+=("${shipped[@]}")
+  run solids-plain none picture 200 0 eye
+  run solids-beside none picture 200 0.1 eye
+  run solids-still "stereo=1 from_start=1 distance=0 groups=$now,solids" picture 200 0 eye
+  [[ $(left solids-still) == "$(left solids-plain)" ]] && all_equal solids-still 190 || bad "the rule for solid things changes something at distance 0"
+  run solids "stereo=1 from_start=1 distance=0.1 groups=$now,solids" picture 200 0 eye
+  same solids solids-beside 3 || bad "solid things with a camera of their own aren't where the right eye sees them"
+  said solids 'no matrix to clip space\|its depth isn.t the main' && bad "a solid thing's matrix isn't recognised as one"
+  EYES_SCRIPT="60:groups=$now,solids" run solids-switched "stereo=1 from_start=1 distance=0.1 groups=$now" picture 200 0 eye
+  same solids-switched solids-beside 5 || bad "the group for solid things can't be switched on while the game runs"
+  if [[ $GPU == software ]]; then
+    run solids-off "stereo=1 from_start=1 distance=0.1 groups=$now" picture 200 0 eye
+    same solids-off solids-beside 3 && bad "nobody notices that solid things stay where the left eye sees them"
+    kept=("${rules[@]}"); rules=("${rules[@]/c9,c13/c9}")
+    run solids-half "stereo=1 from_start=1 distance=0.1 groups=$now,solids" picture 200 0 eye
+    same solids-half solids-beside 3 && bad "nobody notices that the last frame's matrix doesn't move"
+    rules=("${kept[@]}")
+  fi
+  unset EYES_SOLIDS; rules=("$main" "$eye")
   # Lamps that the CPU places relative to the camera: no row of a constant block holds them, and the right eye gets records of its own.
   export EYES_LAMPS=1
   run lamps-plain none picture 200 0 eye
@@ -697,13 +798,251 @@ if [[ $what != load ]]; then
     rules=("$main" "$eye" "${drops[@]}")
     EYES_PARTICLES=2 run drops-anew 'stereo=1 from_start=1 distance=0.1 share=splashes' picture 200 0 eye
     said drops-anew 'no longer shared, because a view was written anew' || bad "a view that changes after the pass was recorded isn't noticed"
+  fi
+  # What one list hands over more than once, on a card too. The same buffers twice, with a pass between that reads what the first time left; and the lists the other way round.
+  for n in 3 4; do
+    EYES_PARTICLES=$n run drops-twice-beside$n none picture 200 0.1 eye
+    EYES_PARTICLES=$n run drops-twice$n 'stereo=1 from_start=1 distance=0.1 share=splashes report=50' picture 200 0 eye
+    same drops-twice$n drops-twice-beside$n 3 || bad "a pass between two of the simulation doesn't see for the right eye what the first of them left ($n)"
+    said drops-twice$n 'splashes, per frame: 4.0 passes run once for both eyes, 4.0 copies' || bad "the case with two copies in a list doesn't have them ($n)"
+  done
+  # Other buffers the second time; a room that has to grow within a list; and one that can't, so the last pass runs for both eyes and the log says so.
+  rules+=("watch particles $(number drop_light) u0/space0")
+  if [[ $GPU == software ]]; then
+    run drops-other 'stereo=1 from_start=1 distance=0.1 share=splashes report=50' picture 200 0 eye
+    same drops-other drops-beside 3 || bad "two copies of different buffers in one list: the right eye gets the wrong ones"
+  fi
+  run drops-narrow 'stereo=1 from_start=1 distance=0.1 share=splashes fault=narrow' picture 200 0 eye
+  same drops-narrow drops-beside 3 || bad "the room for the copies grows within a list: the right eye gets the wrong ones"
+  (( $(grep -c 'on the card to share what runs once (splashes)' "$work/drops-narrow/anvil12-eyes.log") >= 2 )) || bad "the case with a room that has to grow doesn't have one"
+  run drops-full 'stereo=1 from_start=1 distance=0.1 share=splashes fault=full' picture 200 0 eye
+  same drops-full drops-beside 3 && said drops-full 'to copy in one list, too much: it runs for both eyes' || bad "without room for a second copy the pass doesn't run for each eye, or the log doesn't say so"
+  if [[ $GPU == software ]]; then
+    gpu_validated run drops-other-validated 'stereo=1 from_start=1 distance=0.1 share=splashes' picture 60 0 eye || bad "the validated run with several copies in a list"
+    gpu_validated run drops-narrow-validated 'stereo=1 from_start=1 distance=0.1 share=splashes fault=narrow' picture 60 0 eye || bad "the validated run with a room that grows"
+    rules=("$main" "$eye" "${drops[@]}")
+    EYES_PARTICLES=3 gpu_validated run drops-twice-validated 'stereo=1 from_start=1 distance=0.1 share=splashes' picture 60 0 eye || bad "the validated run with the same buffers twice in a list"
     gpu_validated run drops-validated 'stereo=1 from_start=1 distance=0.1 share=splashes' picture 60 0 eye || bad "the validated run with particles"
     gpu_validated run drops-validated-off 'stereo=1 from_start=1 distance=0.1' picture 60 0 eye || bad "the validated run with particles, not shared"
     kinds() { grep -aoE '^(VUID|UNASSIGNED|SYNC)-[A-Za-z0-9_-]+' "$work/$1/validation.txt" | sort -u; }
     more=$(comm -23 <(kinds drops-validated) <(kinds drops-validated-off))
+    more+=$(for one in other narrow twice; do comm -23 <(kinds drops-$one-validated) <(kinds drops-validated-off); done)
     [[ -z $more ]] || bad "sharing the simulation brings messages of the validation layer:" $more
   fi
   unset EYES_PARTICLES; rules=("$main" "$eye")
+  # Plants laid out on the ground by a list of free places on the card, whose numbers go through the CPU: the game draws by the left eye's numbers. Each eye
+  # hands them out in another order here, so without the cure the right eye lacks plants, although each eye's own passes are right.
+  export EYES_PLANTS=1
+  plants=("watch plants $(number plant) u5/space0,u1/space0,u2/space0" "watch plants $(number plant_gone) u1/space0")
+  rules=("$main" "$eye" "${plants[@]}")
+  run plants-plain none picture 200 0 eye
+  run plants-beside none picture 200 0.1 eye
+  run plants-off 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  same plants-off plants-beside 3 && bad "nobody notices that the right eye's plants lie elsewhere"
+  run plants-still 'stereo=1 from_start=1 distance=0 share=plants' picture 200 0 eye
+  [[ $(left plants-still) == "$(left plants-plain)" ]] && all_equal plants-still 190 || bad "plants laid out once for both eyes change something at distance 0"
+  run plants 'stereo=1 from_start=1 distance=0.1 share=plants report=50' picture 200 0 eye
+  same plants plants-beside 3 || bad "the right eye's plants aren't the left one's, seen from beside"
+  [[ $(left plants) == "$(left plants-off)" ]] || bad "plants laid out once for both eyes change the left one's"
+  said plants 'plants: laid out once for both eyes in' || bad "the log doesn't say how often plants are shared"
+  EYES_SCRIPT='60:share=plants 110:share=' run plants-tried 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  same plants-tried plants-beside 7 && bad "the plants stay shared after it was switched off"
+  same plants-tried plants-beside 4 2 && [[ $(left plants-tried) == "$(left plants-off)" ]] && said plants-tried 'plants are laid out once, for both eyes' && said plants-tried 'plants are laid out for each eye' || bad "the plants can't be shared and given back while it runs"
+  # The settings as they are shipped, with nothing for the lab but the start of 3D, in two forms: off as they are, on with all that waits for its first start in the game: the
+  # plants, the streaming and the exposure shared, and the motion blur's group. The scene has something of each, and of the other groups. The test's own pass takes one of the shipped groups. The screen's distance only shifts
+  # each picture, so it is 0 where a camera beside the left one is the measure; the second pair has not one line of its own.
+  ships='mode=sbs tracing=1 after=40'; rules=("$main" "${eye/ own / mvpnow }" "${plants[@]}" "watch streaming $(number stream_decide) u1/space0,u2/space0"
+    "watch exposure $(number expose) u4/space0,u1/space0,u2/space0"
+    'unnamed@28 lamps 5 512 c12,16,c16,c28 lamp' "$(number precompute) mvpnow 5 512 20 precompute" "$(number precompute) mvpbefore 5 512 21 precompute" "$shade hairlight 5 512 r22-25 shade" "$shade blur 5 512 6 shade")
+  export EYES_DLSS=10 EYES_STREAM=1 EYES_MORE=1 EYES_EXPOSURE=1
+  run ships-beside none picture 200 0.065 eye
+  groups=$(sed -n 's/^groups=\([a-z,]*\).*/\1/p' "$root/dist/sternlight.ini")
+  for form in off:share= "on:share=plants,streaming,exposure groups=$groups,blur"; do
+    MOD=1 EYES_INI=sternlight.ini run ships-${form%%:*} "$ships ${form#*:} convergence=0" picture 200 0 eye
+    MOD=1 EYES_INI=sternlight.ini run ships-screen-${form%%:*} "$ships ${form#*:}" picture 200 0 eye
+    for one in ships-${form%%:*} ships-screen-${form%%:*}; do
+      said $one '3D is on from frame' && ! said $one '3D goes off' && ! said $one 'another shot' || bad "with the shipped settings 3D doesn't come on and stay on, or a limit acts in play: $one"
+    done
+  done
+  [[ $(left ships-on) == "$(left ships-off)" && $(left ships-screen-on) == "$(left ships-screen-off)" ]] || bad "with the shipped settings and all four cures the left eye is another one"
+  NOISE=1 LEVELS=64 same ships-on ships-beside 5 || bad "with the shipped settings and all four cures the right eye isn't what a camera beside the left one sees"
+  NOISE=1 LEVELS=64 same ships-off ships-beside 5 && bad "nobody notices that the shipped settings leave out the four cures"
+  for one in ships-on ships-screen-on; do
+    said $one 'plants are laid out once, for both eyes' && said $one 'what is loaded of the fine geometry is decided once, for both eyes' && said $one 'the exposure is decided once, for both eyes' && ! said $one 'runs for both eyes\|no longer shared\|left a block alone' || bad "with the shipped settings a cure doesn't act: $one"
+  done
+  unset EYES_DLSS EYES_STREAM EYES_MORE EYES_EXPOSURE; rules=("$main" "$eye" "${plants[@]}")
+  if [[ $GPU == software ]]; then
+    EYES_SCRIPT='30:share=plants' run plants-on 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+    same plants-on plants-beside 4 || bad "the plants can't be shared while it runs"
+    # The other switch alone doesn't touch them.
+    run plants-other 'stereo=1 from_start=1 distance=0.1 share=splashes' picture 200 0 eye
+    same plants-other plants-off 0 || bad "share=splashes shares the plants too"
+    gpu_validated run plants-validated 'stereo=1 from_start=1 distance=0.1 share=plants' picture 60 0 eye || bad "the validated run with plants"
+  fi
+  unset EYES_PLANTS; rules=("$main" "$eye")
+  # Pieces of fine geometry that are loaded and unloaded: the right eye must not decide for itself, as the CPU only hears the left one.
+  export EYES_STREAM=1; rules=("$main" "$eye" "watch streaming $(number stream_decide) u1/space0,u2/space0")
+  run stream-plain none picture 200 0 eye
+  run stream-beside none picture 200 0.1 eye
+  run stream-off 'stereo=1 from_start=1 distance=0.1 streaming_check=30' picture 200 0 eye
+  same stream-off stream-beside 3 && bad "nobody notices that the right eye lacks geometry that is loaded"
+  said stream-off "tables of loaded geometry: [1-9][0-9]* of 16 pieces differ" || bad "the check doesn't see that the eyes' tables differ"
+  run stream-still 'stereo=1 from_start=1 distance=0 share=streaming' picture 200 0 eye
+  [[ $(left stream-still) == "$(left stream-plain)" ]] && all_equal stream-still 190 || bad "geometry that is decided on once for both eyes changes something at distance 0"
+  run stream 'stereo=1 from_start=1 distance=0.1 share=streaming streaming_check=30 report=50' picture 200 0 eye
+  same stream stream-beside 3 || bad "the right eye doesn't have the geometry that the left one has"
+  [[ $(left stream) == "$(left stream-off)" ]] || bad "geometry that is decided on once for both eyes changes the left one's"
+  said stream 'tables of loaded geometry: 0 of 16 pieces differ' && ! said stream 'tables of loaded geometry: [1-9]' || bad "the eyes' tables differ although they are shared, or the check didn't run"
+  said stream 'streaming: decided once for both eyes in' || bad "the log doesn't say how often the streaming is shared"
+  # Switched on while the game runs, long after the eyes went apart: whole again at once.
+  EYES_SCRIPT='70:share=streaming' run stream-on 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  same stream-on stream-beside 0 4 && bad "the right eye had all its geometry before the switch"
+  same stream-on stream-beside 5 || bad "sharing the streaming doesn't mend what has gone apart before"
+  [[ $GPU != software ]] || gpu_validated run stream-validated 'stereo=1 from_start=1 distance=0.1 share=streaming streaming_check=10' picture 60 0 eye || bad "the validated run with streaming"
+  unset EYES_STREAM
+  # An automatic exposure that each eye measures and keeps for itself, with something black right before the right eye. The measure is a camera beside the left one
+  # with the left one's exposure. Every run has a cut in frame 90, where the exposure begins anew.
+  # From the fourth picture on as everywhere here. The first three are held against the run without the cure too: tools/lab/eyes-exposure says how.
+  lit() { same "$1" "$2" 3 && python3 -I "$root/tools/lab/eyes-exposure" "$work/$1/eye" "$work/$2/eye" "$work/$3/eye"; }
+  export EYES_EXPOSURE=1; rules=("$main" "$eye" "watch exposure $(number expose) u4/space0,u1/space0,u2/space0")
+  run expose-plain none picture 200 0 eye
+  run expose-beside none picture 200 0.1 eye
+  run expose-off 'stereo=1 from_start=1 distance=0.1 exposure_check=30' picture 200 0 eye
+  same expose-off expose-beside 3 && bad "nobody notices that each eye has an exposure of its own"
+  said expose-off 'the exposure: .* the right eye is [0-9.]* % brighter' || bad "the check doesn't see that the eyes' exposures differ"
+  run expose-still 'stereo=1 from_start=1 distance=0 share=exposure' picture 200 0 eye
+  [[ $(left expose-still) == "$(left expose-plain)" ]] && all_equal expose-still 190 || bad "one exposure for both eyes changes something at distance 0"
+  run expose 'stereo=1 from_start=1 distance=0.1 share=exposure exposure_check=30 report=50' picture 200 0 eye
+  lit expose expose-beside expose-off || bad "the right eye doesn't have the left one's exposure"
+  [[ $(left expose) == "$(left expose-off)" ]] || bad "one exposure for both eyes changes the left one's picture"
+  said expose 'the exposure: .* the same in both eyes' && ! said expose 'the exposure: .* the right eye is' || bad "the eyes' exposures differ although they are shared, or the check didn't run"
+  said expose 'exposure: decided once for both eyes in .* copies of 52 bytes' && ! said expose 'runs for both eyes\|no longer shared' || bad "the log doesn't say how often the exposure is shared"
+  # Twice in one list, and the picture shows both; frames in which it isn't set; everything that it uses made anew, with another size of the window.
+  for n in 2 3 5; do
+    [[ $n != 5 ]] || export EYES_RESIZE=120
+    EYES_EXPOSURE=$n run expose-beside$n none picture 200 0.1 eye
+    EYES_EXPOSURE=$n run expose-off$n 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+    EYES_EXPOSURE=$n run expose$n 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 200 0 eye
+    unset EYES_RESIZE
+    same expose-off$n expose-beside$n 3 && bad "nobody notices that each eye has an exposure of its own, form $n"
+    lit expose$n expose-beside$n expose-off$n || bad "the right eye doesn't have the left one's exposure, form $n"
+    [[ $(left expose$n) == "$(left expose-off$n)" ]] || bad "one exposure for both eyes changes the left one's picture, form $n"
+  done
+  # Switched while the game runs. On: right at once, it doesn't glide there. Off: each eye goes its own way again.
+  EYES_SCRIPT='100:share=exposure 150:share=' run expose-tried 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  same expose-tried expose-beside 3 2 && bad "the exposure was shared before it should"
+  same expose-tried expose-beside 5 2 || bad "the exposure can't be shared while it runs, or the right eye only glides there"
+  same expose-tried expose-beside 9 && bad "the exposure stays shared after it was switched off"
+  # Settings are read at the end of frames 15, 31, ...: this takes effect in frame 176, and the picture of frame 179 is the fourth with the cure.
+  EYES_SCRIPT='165:share=exposure' run expose-soon 'stereo=1 from_start=1 distance=0.1 exposure_check=1' picture 200 0 eye
+  same expose-soon expose-beside 7 1 && bad "the exposure was shared before it should, late in the run"
+  same expose-soon expose-beside 8 1 || bad "four frames after the switch the right eye doesn't have the left one's exposure"
+  [[ $(grep -h 'the exposure: left' "$work/expose-soon/anvil12-eyes.log" | tail -1) == *'the same in both eyes'* ]] || bad "the exposure's last line doesn't say that the eyes have the same"
+  # On a card too: what is new here is the hand-over of a texture.
+  EYES_EXPOSURE=2 run expose-narrow 'stereo=1 from_start=1 distance=0.1 share=exposure fault=narrow' picture 200 0 eye
+  lit expose-narrow expose-beside2 expose-off2 || bad "the exposure in a room that has to grow within a list"
+  (( $(grep -c 'on the card to share what runs once (exposure)' "$work/expose-narrow/anvil12-eyes.log") >= 2 )) || bad "the case with an exposure's room that has to grow doesn't have one"
+  # The texture behind a buffer of 32 bytes: its place in the room, a multiple of 256, has to move on to one of 512.
+  rules=("$main" "$eye" "watch exposure $(number expose) u1/space0,u4/space0,u2/space0")
+  EYES_EXPOSURE=2 run expose-moved 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 200 0 eye
+  lit expose-moved expose-beside2 expose-off2 || bad "the exposure's texture between its buffers"
+  [[ $GPU != software ]] || EYES_EXPOSURE=2 gpu_validated run expose-moved-validated 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 60 0 eye || bad "the validated run with the exposure's texture between its buffers"
+  rules=("$main" "$eye" "watch exposure $(number expose) u4/space0,u1/space0,u2/space0")
+  if [[ $GPU == software ]]; then
+    # A texture that isn't what the base can hand over: the pass runs for each eye, as if nothing were asked for, and the log says so.
+    EYES_EXPOSURE=4 run expose-levels-off 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+    EYES_EXPOSURE=4 run expose-levels 'stereo=1 from_start=1 distance=0.1 share=exposure report=50' picture 200 0 eye
+    same expose-levels expose-levels-off 0 && said expose-levels 'writes to u4/space0, which is no buffer with a copy, and no texture of one texel with one' || bad "a texture that can't be shared: the pass doesn't run for each eye"
+    run expose-other 'stereo=1 from_start=1 distance=0.1 share=splashes,plants,streaming' picture 200 0 eye
+    same expose-other expose-off 0 || bad "the other switches share the exposure too"
+    EYES_EXPOSURE=2 gpu_validated run expose-validated 'stereo=1 from_start=1 distance=0.1 share=exposure exposure_check=10' picture 60 0 eye || bad "the validated run with the exposure"
+    EYES_EXPOSURE=2 gpu_validated run expose-validated-off 'stereo=1 from_start=1 distance=0.1' picture 60 0 eye || bad "the validated run with the exposure, not shared"
+    more=$(comm -23 <(kinds expose-validated) <(kinds expose-validated-off); comm -23 <(kinds expose-moved-validated) <(kinds expose-validated-off))
+    [[ -z $more ]] || bad "sharing the exposure brings messages of the validation layer:" $more
+  fi
+  unset EYES_EXPOSURE; rules=("$main" "$eye")
+  # A finished figure is copied into a new buffer: no reason to begin anew, as its skinning is the same for both eyes. Filled again in every frame it is.
+  # Of the restarts one is always there: at the first frame, for a buffer of the scene's own.
+  restarts() { grep -c 'the right eye starts again' "$work/$1/anvil12-eyes.log" || true; }
+  EYES_FIGURE=1 run figure-beside none picture 200 0.1 eye
+  EYES_FIGURE=1 run figure-off 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  [[ $(restarts figure-off) == 2 ]] || bad "without the rule a figure in a new buffer should make the right eye start again: $(restarts figure-off) times"
+  rules+=("watch same $(number skin) u5/space0")
+  EYES_FIGURE=1 run figure 'stereo=1 from_start=1 distance=0.1 report=50' picture 200 0 eye
+  PIXELS=2000 LEVELS=1 same figure figure-beside 3 || bad "a figure in a new buffer isn't where the right eye sees it"
+  [[ $(restarts figure) == 1 ]] && said figure '1 buffers filled from the skinning stay shared' || bad "a figure in a new buffer makes the right eye start again"
+  EYES_FIGURE=2 run figure-moves-beside none picture 200 0.1 eye
+  EYES_FIGURE=2 run figure-moves 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  PIXELS=2000 LEVELS=1 same figure-moves figure-moves-beside 3 && [[ $(restarts figure-moves) == 2 ]] || bad "a figure that is copied anew in every frame: the right eye sees another frame's, or started again $(restarts figure-moves) times"
+  # The interface written down for 20 frames, across a copy that changes its vertices: nothing may be unknown, each frame's block has to be that frame's, and the picture stays.
+  rules+=("watch interface $(number element_corner)")
+  EYES_INTERFACE=1 run interface-off 'stereo=1 from_start=1 distance=0.1' picture 160 0 eye
+  EYES_INTERFACE=1 EYES_SCRIPT='80:interface=7' run interface 'stereo=1 from_start=1 distance=0.1 interface_keep=1 interface_frames=30' picture 160 0 eye
+  cmp -s "$work/interface/eye" "$work/interface-off/eye" && [[ $(left interface) == "$(left interface-off)" ]] || bad "writing the interface down changes the picture"
+  said interface 'the interface is written down: 30 frames, 60 calls, .* 0 times something was unknown, 0 files failed' || bad "the interface isn't written down whole"
+  python3 -I "$root/tools/lab/eyes-interface" "$work/interface/interface-7" > "$work/interface/read.txt" &&
+    awk '$1 == "call" { n++; at = $3; x = $5; wrong += x != (at < 100 ? 0 : .5) || $7 != (n + 1) % 2; if (n % 2) { wrong += n > 1 && at != before + 1; before = at } else wrong += at != before }
+      END { exit !(n == 60 && !wrong) }' "$work/interface/read.txt" || bad "what was written down of the interface isn't what was drawn: $(sed -n 2,3p "$work/interface/read.txt")"
+  grep -q 'masks 1, textures 2,3$' "$work/interface/read.txt" || bad "masks or textures of the interface aren't those of its elements"
+  rules=("$main" "$eye")
+  # The lens glides from frame 60 on for 120 frames, so in each of them it's another one than in the frame before. The main camera has to be known all the same, and what belongs to
+  # the frame before moves by that frame's lens (EYES_SOLIDS: a thing with a matrix for each of the two).
+  glide='stereo=1 from_start=1 distance=0.1 max_crossed=0'
+  gliding() { local -x EYES_CUT=60:1:0:60:120:3; run "$@"; }
+  same_glide() { PIXELS=200 LEVELS=64 same "$1" "$2" 4; }
+  gliding glide-beside none picture 200 0.1 eye
+  gliding glide "$glide report=50" picture 200 0 eye
+  same_glide glide glide-beside || bad "while the lens changes, the right eye isn't what a camera beside the left one sees"
+  said glide 'another lens than the frame before in 50 of 50 frames' || bad "the log doesn't say that the lens changes"
+  said glide 'other views only in [1-9]' && bad "the main camera isn't known in every frame"
+  mapfile -t shipped < <(sed -nE 's/^(solids) +4( +[0-9]+ +)(c[0-9c,]+) +(unnamed@[0-9,]+|[0-9a-f]{32}).*/\4 \1 5\2\3 \1/p' "$root/tools/probe/view-rows/resynced.txt")
+  export EYES_SOLIDS=1; rules=("$main" "$eye" "${shipped[0]}")
+  gliding glide-solids-beside none picture 200 0.1 eye
+  gliding glide-solids "$glide groups=main,own,solids" picture 200 0 eye
+  same_glide glide-solids glide-solids-beside || bad "while the lens changes, a thing with matrices of its own isn't where the right eye sees it, or was"
+  unset EYES_SOLIDS; rules=("$main" "$eye")
+  # The block names another lens for the frame before in every frame, as it seems to while the map is open over a world that stands still.
+  EYES_KEPT=1.26 run kept-beside none picture 200 0.1 eye
+  EYES_KEPT=1.26 run kept "$glide" picture 200 0 eye
+  same_glide kept kept-beside || bad "with another lens for the frame before in every frame the right eye is flat"
+  # A cut to a lens 3.6 times as long. Calculated here, not taken from the log: 2 * 3 % / (lens / metres to the nearest thing) apart, or 1.667 / lens of what is set. The camera beside
+  # the left one stands there from the start, so the pictures from the 120th frame on count.
+  close_up='stereo=1 after=40 dlss=1 distance=0.065'; near=$(awk 'BEGIN {printf "%.6f", .06 * 1.08 / (1.357995 * 3.638)}')
+  export EYES_SHOWN=1 EYES_DLSS=10
+  apart() { sed -n 's/.*another shot, .*: the eyes are \([0-9.]*\) mm apart.*/\1/p' "$work/$1/anvil12-eyes.log" | paste -sd'|'; }
+  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-near-beside none picture 200 "$near" eye
+  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-near "$close_up max_crossed=3" picture 200 0 eye
+  same_cut() { PIXELS=2000 LEVELS=64 same "$1" "$2" "${3:-5}"; }  # the longer the lens, the more the rounding of its constants shows; another distance is seen in 100,000 pixels
+  same_cut cut-near cut-near-beside && [[ $(apart cut-near) == 13.1 ]] || bad "a close-up isn't drawn with the eyes $near m apart: $(apart cut-near) mm"
+  EYES_CUT=100:3.638:0 EYES_NEAR=1.08,.2 run cut-untold "$close_up max_crossed=3" picture 200 0 eye
+  same_cut cut-untold cut-near-beside && [[ $(apart cut-untold) == 13.1 ]] || bad "a cut that only the lens tells is missed: $(apart cut-untold) mm"
+  # Something thin across the picture isn't the subject: then only the lens counts.
+  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.03 run cut-rope-beside none picture 200 "$(awk 'BEGIN {printf "%.6f", .065 * 1.667 * 16 / 9 / (2.414214 * 3.638)}')" eye
+  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.03 run cut-rope "$close_up max_crossed=3" picture 200 0 eye
+  same_cut cut-rope cut-rope-beside && [[ $(apart cut-rope) == 21.9 ]] || bad "a rope across the picture counts, or the lens doesn't: $(apart cut-rope) mm"
+  # With a screen 4 m away: as calculated in STEREO_PLAN.md.
+  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-screen "$close_up max_crossed=3 convergence=4" picture 200 0 eye
+  [[ $(apart cut-screen) == 18.0 ]] || bad "with a screen 4 m away the eyes are $(apart cut-screen) mm apart in the close-up, not 18"
+  # The next frame's DLSS is recorded before the present, so the newest depth that was asked for is never there yet.
+  EYES_EARLY=1 EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-early "$close_up max_crossed=3" picture 200 0 eye
+  same_cut cut-early cut-near-beside && [[ $(apart cut-early) == 13.1 ]] || bad "with the next frame recorded before the present the close-up is drawn wrong: $(apart cut-early) mm"
+  # The lens glides from the close-up to one of play, without a cut: half a second later the eyes are as far apart as wanted, in one step.
+  EYES_PACE=48 EYES_CUT=100:3.638:1:120:60:1.18 EYES_NEAR=1.08,.2 run cut-glide-beside none picture 260 0.065 eye
+  EYES_PACE=48 EYES_CUT=100:3.638:1:120:60:1.18 EYES_NEAR=1.08,.2 run cut-glide "$close_up max_crossed=3" picture 260 0 eye
+  LEVELS=128 same cut-glide cut-glide-beside 11 && [[ $(apart cut-glide) == '13.1|65.0' ]] || bad "after a close-up without a cut at its end play stays flat, or the eyes move more than once: $(apart cut-glide) mm"
+  # Off, and in play with something near: nothing changes.
+  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-off-beside none picture 200 0.065 eye
+  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-off "$close_up max_crossed=0" picture 200 0 eye
+  same_cut cut-off cut-off-beside && [[ -z $(apart cut-off) ]] || bad "without a limit the distance changes all the same"
+  # Set while the long lens is there: on, and off again, each in one step.
+  EYES_SCRIPT='130:max_crossed=3' EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-on "$close_up max_crossed=0" picture 200 0 eye
+  same_cut cut-on cut-near-beside 8 && [[ $(apart cut-on) == 13.1 ]] || bad "the limit switched on in a close-up doesn't hold: $(apart cut-on) mm"
+  EYES_SCRIPT='130:max_crossed=0' EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-over "$close_up max_crossed=3" picture 200 0 eye
+  same_cut cut-over cut-off-beside 8 || bad "the limit switched off in a close-up stays: $(apart cut-over) mm"
+  EYES_CUT=100:1:1 EYES_NEAR=1.08,.2 run cut-play "$close_up max_crossed=3" picture 200 0 eye
+  [[ -z $(apart cut-play) ]] || bad "in play the distance changes: $(apart cut-play) mm"
+  unset EYES_SHOWN EYES_DLSS
+  rules=("$main" "$eye")
   # A pair at distance 0 with pixels that clearly differ: counted, placed and saved once.
   if [[ $GPU == software ]]; then
     run odd 'stereo=1 from_start=1 distance=0 off=fed compare=20' picture 200 0 eye
@@ -815,6 +1154,7 @@ if [[ $what != load ]]; then
   took=$(sed -n 's/^the longest present took \([0-9]*\) ms.*/\1/p' "$work/generator-tied/output.txt"); echo "  generator-tied: the longest present took $took ms"
   [[ $took -lt 1000 && $(grep -c '3D is off, all copies given back' "$work/generator-tied/anvil12-eyes.log") == 1 ]] || slowed generator-tied || bad "a running frame generator and the end of 3D hold each other up"
   frames
+  number_of_pictures
   hud
   # One view that begins inside another: with and without the GPU's copies.
   EYES_OVERLAP=1 run overlap-beside none picture 200 0.1 eye
@@ -900,4 +1240,8 @@ fi
 for who in sternlight anvil12-eyes nothing; do echo "carried: $who $(grep -c "^$who " "$work/who.txt" || true) runs$([[ $who != anvil12-eyes || $by != package ]] || sed -n 's/^anvil12-eyes / /p' "$work/who.txt" | tr -d '\n')"; done
 [[ $fail == 0 ]] || exit 1
 [[ -z $invalid ]] || { echo "NOT JUDGED, repeat when the processor is up to speed:$invalid"; exit 4; }
-gpu_passed "${programs[@]}"; rm -f "$work"/*/eye; echo PASSED  # what failed keeps its pictures
+gpu_passed "${programs[@]}"
+for eye in "$work"/*/eye; do  # what failed keeps its pictures, and so do the runs named in EYES_KEEP="cut-rope cut-rope-beside"
+  name=${eye%/eye}; [[ " ${EYES_KEEP:-} " == *" ${name##*/} "* ]] || rm -f "$eye"
+done
+echo PASSED

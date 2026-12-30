@@ -65,6 +65,13 @@ float3 colour(uint n) { return frac(float3(.61, .37, .83) * (n + 1)) * .8 + .2; 
   // A map around the objects, asked with the place relative to the eye: rows 22 to 24.
   float4 there = float4(objects[3].at - scene[57].xyz, 1);
   c.b += .4 * saturate(dot(own[22], there)) * saturate(dot(own[23], there) + dot(own[24], there));
+  // As Resynced's motion blur: a place from this eye's depth (2.5 m above, 40 m below), and how far it was from here in the frame before by a matrix of its own
+  // (rows 6 to 9). The camera itself moves less than the threshold.
+  if (any(own[9])) {
+    float4 p = float4(scene[57].xyz + ray.Direction * (id.y < 18 ? 2.5 : 40), 1);
+    float2 was = float2(dot(own[6], p), dot(own[7], p)) / dot(own[9], p);
+    c.b += .5 * saturate((length(was - ndc) - .03) * 100);
+  }
   c.r = c.r * .8 + scene[300].x * .1 + own[30].x * .1;  // far behind all that can move, and new in every frame
   c.g += kept[id.y % 32].x * .3 + kept[32 + id.y % 32].x * .2;
   // The last frame's, although this list fills it anew. A value colours four pixels, so that its rounding can't turn a whole row.
@@ -170,6 +177,105 @@ Targets gbuffer(F i) {
   o.motion = float4(m.x >> 4, (m.x & 15) << 4 | m.y >> 8, m.y & 255, 255) / 255;
   return o;
 }
+// EYES_SOLIDS=1: a thing whose own block holds camera x place, now (own, rows 9 to 12) and in the last frame (13 to 16). Nothing moves between the frames:
+// if only one of the two gets the eye's distance, the colour shows it.
+P solid(uint v : SV_VertexID) {
+  float2 q = float2(v & 1, v >> 1);
+  float3 at = float3(q.x - .5, 0, q.y - .5);
+  if (small.x) at = at * .6 + float3(8.8, 14, 2.6);
+  P o;
+  o.p = by_own(9, float4(at, 1));
+  const float4 before = by_own(13, float4(at, 1));
+  o.uv = float2(saturate(.5 + (before.x / before.w - o.p.x / o.p.w) * 10), 0), o.n = small.x + 5;
+  return o;
+}
+Targets solid_pixel(P i) {
+  Targets o;
+  o.a = plain(i), o.b = o.c = o.d = .5, o.motion = 1;
+  return o;
+}
+// EYES_INTERFACE=1: two elements of an interface, drawn as Resynced draws its own: a vertex holds its element's number, and five rows of a list belong to each.
+cbuffer Interface : register(b0, space3) { float4 interface_rows[10]; }
+StructuredBuffer<int4> element_rows : register(t0, space3);
+struct Corner { float4 p : SV_Position; nointerpolation uint n : N; };
+Corner element_corner(float2 at : POSITION, uint n : TEXCOORD1) {
+  int4 where = element_rows[asint(interface_rows[8].y) + n * 5 + 2];
+  Corner o;
+  o.p = float4(at * .04 + where.xy / 100., .5, 1), o.n = n;
+  return o;
+}
+float4 element_pixel(Corner i) : SV_Target { return i.n ? float4(1, .8, .1, 1) : float4(.1, .8, 1, 1); }
+// EYES_PLANTS=1: plants as Resynced lays them out on the ground, in clusters. Each cluster takes a slot from a list of free ones on the card (args_out: how
+// many are taken, then the list), and its plants go there (history_out, four a slot). The CPU reads back which slot it got (predicate_out), draws by that
+// number, and gives the slot back by it. Which cluster gets which slot depends on whose thread comes first. So that this differs for the two eyes on every
+// card and driver, and not by chance, the place of the eye turns the order here.
+static const uint slots = 16;
+[numthreads(16, 1, 1)] void plant_start(uint3 id : SV_DispatchThreadID) { args_out.Store(4 + id.x * 4, id.x), history_out[id.x] = 0; }
+[numthreads(8, 1, 1)] void plant(uint3 id : SV_DispatchThreadID) {
+  uint c = (id.x + uint(scene[57].x * 40 + 4000)) % 8, taken, slot;
+  args_out.InterlockedAdd(0, 1, taken);
+  args_out.InterlockedExchange(4 + taken % slots * 4, 0xffffffff, slot);
+  predicate_out.Store(c * 4, slot);
+  if (slot < slots)
+    for (uint k = 0; k <= c % 4; ++k) history_out[slot * 4 + k] = float4(8.4 + c * .5, 12, 1.2 + k * .5 + small.x % 3 * .15, 1);
+}
+[numthreads(1, 1, 1)] void plant_gone() {  // this slot is free again
+  uint taken;
+  args_out.InterlockedAdd(0, 0xffffffff, taken);
+  args_out.Store((taken - 1) % slots * 4 + 4, small.x);
+}
+P planted(uint v : SV_VertexID, uint i : SV_InstanceID) {
+  float2 q = float2(v & 1, v >> 1);
+  const float4 at = history[small.x * 4 + i];
+  P o;
+  o.p = at.w ? view_clip(at.xyz + float3((q.x - .5) * .35, 0, (q.y - .5) * .4)) : float4(2, 2, 0, 1);
+  o.uv = float2(q.y, 0), o.n = small.y;
+  return o;
+}
+// EYES_STREAM=1: fine geometry that is loaded in pieces, as Resynced's. A table (args_out: 32 bytes, then 20 for each piece, with its state in bits 29 to 31) says
+// what is there. A pass marks pieces that are of little use as "to be unloaded" (5 becomes 6) and lists them (predicate_out) for the CPU, which loads them again
+// four frames later. What little use is depends on where the eye is. What isn't there isn't drawn here.
+static const uint pieces = 16;
+[numthreads(16, 1, 1)] void stream_start(uint3 id : SV_DispatchThreadID) { args_out.Store(32 + id.x * 20, 5u << 29 | id.x); }
+[numthreads(16, 1, 1)] void stream_decide(uint3 id : SV_DispatchThreadID) {
+  const uint now = args_out.Load(32 + id.x * 20);
+  const bool useless = (id.x + uint(scene[57].x * 10 + 1000.5)) % 4 == small.x % 4, goes = now >> 29 == 5 && useless;
+  if (goes) args_out.Store(32 + id.x * 20, 6u << 29 | (now & 0x1fffffff));
+  predicate_out.Store(id.x * 4, goes ? 1 : 0);
+}
+[numthreads(1, 1, 1)] void stream_load() { args_out.Store(32 + small.x * 20, 5u << 29 | small.x); }
+[numthreads(64, 1, 1)] void stream_show(uint3 id : SV_DispatchThreadID) {
+  const uint p = id.x / 4, k = id.x % 4;
+  const bool there = (args_out.Load(32 + p * 20) & 0x60000000) == 0x20000000;
+  // Four strips over one another, each at a depth of its own: in one plane rounding would decide which one is seen.
+  history_out[id.x] = float4(8.4 + p % 8 * .5, 12 + k * .05, 3.4 + p / 8 * 1.2 + k * .25, there ? 1 : 0);
+}
+// EYES_EXPOSURE=1: an automatic exposure as Resynced's. A pass takes the mean brightness of what the eye's own camera sees, weighted towards the middle. Another one glides
+// from its last value (args_out, 32 bytes) towards 0.18 / that mean, and writes the result to a second buffer (predicate_out: 0 and 4 of the last frame, 8 and 12 of this
+// one, each with its reciprocal) and to a texture of one texel. A black post hangs right before the right eye; from the left one it is seen at the side.
+[numthreads(1, 1, 1)] void expose_measure() {
+  float sum = 0, all = 0;
+  for (uint i = 0; i < 64 * 36; ++i) {
+    const float2 ndc = (float2(i % 64, i / 64) + .5) / float2(64, 36) * float2(2, -2) + float2(-1, 1);
+    const float3 v = float3(ndc.x / scene[28].x, ndc.y / scene[29].y, -1), ray = float3(dot(scene[4].xyz, v), dot(scene[5].xyz, v), dot(scene[6].xyz, v));
+    const float at = scene[57].x + ray.x * .3 / abs(ray.y), weight = exp(-6 * dot(ndc, ndc));
+    sum += weight * log(at > 10.05 && at < 10.15 ? .02 : asfloat(small.x)), all += weight;
+  }
+  visible_out[0] = asuint(exp(sum / all));
+}
+[numthreads(1, 1, 1)] void expose_last() { predicate_out.Store2(0, predicate_out.Load2(8)); }  // what the frame before had
+[numthreads(1, 1, 1)] void expose() {
+  const float measured = asfloat(visible_out[0]), aim = .18 / max(measured, 1e-4), was = asfloat(args_out.Load(0));
+  const float now = was > 0 && !small.y ? exp2(lerp(log2(was), log2(aim), .06)) : aim;  // small.y: a cut, which begins anew
+  args_out.Store4(0, asuint(float4(now, 0, aim, measured)));
+  args_out.Store(20, asuint(log2(983.52 / now)));
+  predicate_out.Store2(8, asuint(float2(now, 1 / now)));
+  image_out[uint2(0, 0)] = now;
+}
+float stops(float x) { return saturate((log2(max(x, 1e-6)) + 2) / 8); }
+float4 exposed(F i) : SV_Target { return float4(stops(image.Load(int3(0, 0, 0)).x), stops(asfloat(seen[0])), stops(1 / max(asfloat(seen[3]), 1e-6)), 1); }
+// EYES_FIGURE: what a figure's skinning gives: other places in each frame, the same for both eyes.
+[numthreads(4, 1, 1)] void skin(uint3 id : SV_DispatchThreadID) { history_out[id.x] = float4(9 + id.x * .5, 12, 2 + small.x % 8 * .1, 1); }
 // EYES_PARTICLES=1: particles as Resynced's splashes. They are born where the depth that the eye's own camera sees says, by a camera in a block that no
 // rule moves (own, rows 12 to 15), and live for some frames. So each eye would have others.
 [numthreads(8, 8, 1)] void depths(uint3 id : SV_DispatchThreadID) {  // a fence before a wall: metres along the ray, in 16 bits
@@ -240,9 +346,10 @@ RWTexture2D<float4> composed : register(u0);
   composed[at] = float4((hud.rgb + (1 - hud.a) * scene_picture[at].rgb) * small.x * own[31].x, 1);
 }
 [numthreads(8, 8, 1)] void stamp(uint2 at : SV_DispatchThreadID) { composed[at + uint2(600, 60)] = float4(small.y / 255., hud_picture[uint2(450, 220)].a, own[31].x * .5, 1); }
-// What it runs as "DLSS Frame Generation": between the last picture and this one. `moved_by`: where motion and depth of each place come from, in pixels of theirs.
+// What it runs as "DLSS Frame Generation": between the last picture and this one. `moved_by`: where motion and depth of each place come from, in pixels of theirs. `step`: what the motion has to have more
+// than what it holds there, because the picture was shifted by another distance in the frame before.
 Texture2D<float> depth_picture : register(t2);
-cbuffer Between : register(b0) { int from_new, index, among; int moved_by; }
+cbuffer Between : register(b0) { int from_new, index, among; int moved_by; float step; }
 [numthreads(8, 8, 1)] void between(uint2 at : SV_DispatchThreadID) {  // the pattern beside its mark must arrive to the bit
   uint2 size, guides;
   new_picture.GetDimensions(size.x, size.y);
@@ -258,7 +365,7 @@ cbuffer Between : register(b0) { int from_new, index, among; int moved_by; }
     float away = depth_picture[place];
     // The sky's blue is .07 of which DLSS's stand-in takes nine tenths; the pictures in the last rows are drawn without depth.
     bool sky = abs(now.b - .063) < .008 || outside;
-    if (any(abs(motion_picture[place].xy - wanted) > .001) || (outside && away != 0)) made = float4(0, 1, 1, 1);
+    if (any(abs(motion_picture[place].xy - float2(outside ? 0 : step, 0) - wanted) > .001) || (outside && away != 0)) made = float4(0, 1, 1, 1);
     else if (at.y < size.y - 92 && sky != (away == 0)) made = float4(1, 0, 1, 1);
   }
   if (index == among) result_history[at] = now;

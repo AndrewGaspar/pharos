@@ -93,14 +93,19 @@ View read(const float* v, size_t count, Main& out) {
       main{v + layout.main / 4, true}, own{v + layout.own / 4, true};
   if (!shapes::rigid(now.m, true) || !shapes::rigid(before.m, true) || !shapes::perspective(main.m, true))
     return View::none;
-  // Every view's block carries the main projection; the main view's own is the same but for jitter and depth range.
-  auto same = [&](int i) { return std::abs(own(i, i) - main(i, i)) < 1e-3 * std::abs(main(i, i)); };
-  if (!shapes::perspective(own.m, true) || !same(0) || !same(1)) return View::other;
+  // Every view's block carries the main view's projection beside its place in the frame before, and probably that frame's: while the game zooms, the main view's own has another lens.
+  // So the lenses can't be compared. The main view is the one with that projection's shape and its way to write depth. Where that is reversed, the number is near / (far - near): almost
+  // 0 in the world, more for a map seen from kilometres above, so only the direction counts. Where it isn't, the number itself does, which keeps out shadow maps with far / near below
+  // about 100; beyond that only their shape does. A shadow map has no perspective, or is square. In the captured frames this rule and the one that compares the lenses agree on all 2,707 blocks with a camera (tools/probe/anvil12_camera_test.cpp).
+  if (!shapes::perspective(own.m, true)) return View::other;
+  const double shape = own(1, 1) * main(0, 0), shape_of_main = main(1, 1) * own(0, 0);
+  if (!(std::abs(shape - shape_of_main) < 1e-3 * std::abs(shape_of_main))) return View::other;
+  if (!(main(2, 2) > -.5 ? own(2, 2) > -.5 : std::abs(own(2, 2) - main(2, 2)) < .01)) return out.deep = own(2, 2), out.near_by = own(3, 2), out.other_depth = true, View::other;
   for (int i = 0; i < 3; ++i) {
     out.right[i] = now(0, i), out.eye[i] = now(3, i);
     out.right_before[i] = before(0, i), out.eye_before[i] = before(3, i);
   }
-  out.across = main(0, 0), out.deep = main(2, 2), out.near_by = main(3, 2);
+  out.across = own(0, 0), out.tall = own(1, 1), out.deep = own(2, 2), out.near_by = own(3, 2), out.across_before = main(0, 0);
   out.known = true;
   return View::main;
 }
@@ -190,7 +195,7 @@ void move(float* block, const std::vector<Field>& fields, const Main& camera, do
           for (int r = 0; r < 3; ++r) add(v[c * 4 + r], d[r] * v[c * 4 + 3]);
         break;
       case Kind::clip:  // in the view everything goes `distance` to the left, and only clip x depends on that
-        add(v[3], -camera.across * distance);
+        add(v[3], -(f.before ? camera.across_before : camera.across) * distance);
         break;
       case Kind::relative:  // the moved camera's places are that much shorter, and the result has to be the same
         for (int r = 0; r < f.vectors; ++r) add(v[r * 4 + 3], v[r * 4] * d[0] + v[r * 4 + 1] * d[1] + v[r * 4 + 2] * d[2]);

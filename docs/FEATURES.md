@@ -110,7 +110,7 @@ table in every game, with about the same experience. This page is written by `sc
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Stereo 3D | **yes** ! | **yes** | lab ! | lab | lab | built | no | **yes** |
 | Full or half width, and 3D streams | **yes** | built | built | lab | lab | built | no | no |
-| Each eye drawn at the width the display shows | built | no | no | no | no | no | no | no |
+| Each eye drawn at the width the display shows | lab | no | no | no | no | no | no | no |
 | 3D with FSR | lab | built | built | built | built | no | no | no |
 | Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | no |
 | Enemy labels stay together, and HUD text stays flat | lab | lab | ? | no | no | no | no | no |
@@ -120,7 +120,7 @@ table in every game, with about the same experience. This page is written by `sc
 | OpenXR headsets | lab | no | no | no | no | no | no | no |
 | 3D startup artwork | lab | lab | lab | no | no | no | no | no |
 
-- **Stereo 3D:** The game drawn for each eye, with depth and pop-out settings. The standard in every game is a second view that is really rendered, never one guessed from depth (the person's decision, 2026-12-27). Options: `stereo.mode`, `stereo.separation`, `stereo.convergence`, `stereo.swap`, `stereo.show`, `stereo.effects`, `startup.*`.
+- **Stereo 3D:** The game drawn for each eye, with depth and pop-out settings. The standard in every game is a second view that is really rendered, never one guessed from depth (the person's decision, 2026-12-27). Options: `stereo.mode`, `stereo.separation`, `stereo.convergence`, `stereo.max_crossed`, `stereo.swap`, `stereo.show`, `stereo.effects`, `startup.*`.
 - **Full or half width, and 3D streams:** Full resolution for each eye where the display takes it, chosen by itself in a 3D stream. Options: `stereo.output`.
 - **Each eye drawn at the width the display shows:** With half side by side each eye is drawn half as wide from the start, not squeezed at the end. Full side by side keeps the full width. Options: `stereo.eye_size`.
 - **3D with FSR:** 3D on cards without DLSS. Uses the options of: Stereo 3D, FSR 3.1 upscaling.
@@ -234,15 +234,15 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Origins (Pharos)
 
-9 **yes**, 32 lab, 2 built, 2 game, 15 no, 2 n/a, 7 ?.
+9 **yes**, 33 lab, 1 built, 2 game, 15 no, 2 n/a, 7 ?.
 
 **Missing:** DLSS 5 neural rendering; Camera distance; Field of view; The game's graphics settings in the Quiver panel; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Learn More pages drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone.
 
-**Built, not checked:** Each eye drawn at the width the display shows; Base frame rate and multiplier in Quiver's HUD.
+**Built, not checked:** Base frame rate and multiplier in Quiver's HUD.
 
 **Unknown:** Highlights, paper white and HUD brightness; HDR in a Quiver stream; HDR in 3D; The picture fills any screen; Cinematics without black bars; HUD in the middle 16:9; Any resolution and refresh rate.
 
-**Seen only in the lab:** Quality modes and render scale during play; Sharpening with FSR; DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; 2× to 6× and an automatic multiplier; Evenly spaced generated frames; FSR frame generation; Frame generation in HDR; NVIDIA Reflex; Frame-rate cap; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; First-person bow aims with one eye; Head-tracked window; OpenXR headsets; 3D startup artwork; Cloth moves at the frame rate; Longer draw distance; Keys to switch it on and off; Settings in the Quiver panel; Faster title screen; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches; Sensor rig.
+**Seen only in the lab:** Quality modes and render scale during play; Sharpening with FSR; DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; 2× to 6× and an automatic multiplier; Evenly spaced generated frames; FSR frame generation; Frame generation in HDR; NVIDIA Reflex; Frame-rate cap; Each eye drawn at the width the display shows; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; First-person bow aims with one eye; Head-tracked window; OpenXR headsets; 3D startup artwork; Cloth moves at the frame rate; Longer draw distance; Keys to switch it on and off; Settings in the Quiver panel; Faster title screen; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches; Sensor rig.
 
 **Known problems:**
 
@@ -281,7 +281,7 @@ table in every game, with about the same experience. This page is written by `sc
 | HDR in 3D | ? | The docs name HDR and 3D together only to say frame generation is off there. |  |
 | Stereo 3D | **yes** | Experimental. Played streamed to glasses on the Deck; what they thought of the depth isn't recorded. The picture stays flat, and the options say why, while the display can't show the window in 3D; Quiver is told too, and which display it started the game for counts for "On stereo displays" (the entry was seen in the lab, v44; what depends on HypXRland was tested without the game). | [STEREO.md](STEREO.md) "the person played Origins v40 in 3D this way on 2026-12-27"; r73, r74 |
 | Full or half width, and 3D streams | **yes** | The stream chose full width by itself. | [STEREO.md](STEREO.md) "A side-by-side stream: Quiver's display hint"; [STEREO.md](STEREO.md) "with the Deck as the client"; r73, r74 |
-| Each eye drawn at the width the display shows | built | Half the width is built and not run; 22 % less GPU time is calculated. Half of both sides ran in the lab, 21 % less GPU time (r28), without Frame Generation or FSR. | [STEREO.md](STEREO.md) "### Half width in Origins"; [STEREO.md](STEREO.md) "Measured (r28, RTX 5090"; r28, r29 |
+| Each eye drawn at the width the display shows | lab | Half the width at 4K, Quality: 18 to 21 % more pictures a second in two places, one unfinished run (r35), without Frame Generation or FSR. Sideways 92 to 93 % of the detail. Half of both sides: 21 % less GPU time (r28). | [STEREO.md](STEREO.md) "**First run in the game** (30 December 2026"; [STEREO.md](STEREO.md) "Measured (r28, RTX 5090"; r28, r29, r35 |
 | 3D with FSR | lab |  | [FSR.md](FSR.md) "Pharos's per-eye FSR is verified on Origins" |
 | Markers and crosshair at their target's depth | lab |  | [STEREO.md](STEREO.md) "Predator Bow and tracked markers" |
 | Enemy labels stay together, and HUD text stays flat | lab | Overlapping shields were last seen on the build before the last marker fixes (r20). The Loot prompt was not seen on the final build. | [STEREO.md](STEREO.md) "Live with the fix and Frame Generation on (r57, read from screenshots of both eyes)"; r38, r57; [STEREO.md](STEREO.md) "Live with the fix (r26, three alerts at the same post"; r26 |
@@ -901,7 +901,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Sharp textures at low render scales | ? |  |  |
 | Fire and smoke at full detail | ? |  |  |
 | DLSS Frame Generation | lab | The mod's own works in 3D only, off by default. In 2D the game has its own, to 6x in its menu (r1); whether that generates frames under Proton isn't confirmed. | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26 |
-| 2× to 6× and an automatic multiplier | lab | In 3D the mod's page offers 2× to 4×; All three have run in the game (r27). The game's own menu offers 2× to 6× for 2D, fixed counts only (menus only, r1). | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26, r27 |
+| 2× to 6× and an automatic multiplier | lab | In 3D the mod's page offers 2× to 6× and Automatic, up to what the card reports. 2×, 3× and 4× have run in the game (r26, r27); 5×, 6× and Automatic only in the software test. The game's own menu offers 2× to 6× for 2D, fixed counts only (menus only, r1). | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26, r27 |
 | Automatic frame-rate cap with frame generation | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Rate-matched pacing with frame generation \| unknown" |
 | Evenly spaced generated frames | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Rate-matched pacing with frame generation \| unknown" |
 | FSR frame generation | on paper | Both are in its menu (r1), not applied. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "FSR / XeSS Frame Generation \| ships" |
@@ -913,7 +913,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | on paper | Names only; which sliders it shows is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`HDRExposure` are names in the executable" |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | **yes** | Shipped to rayblaster on 2026-12-29, off by default, and played from Steam on an Odyssey 3D (0.1.0-dev.8, 39 minutes, no driver error). Open faults from that session are in PORTS.md: plants missing in the right eye, birds, icons, close-ups. The lab build draws both eyes at 0.065 m, each with its own DLSS, in photo mode and in the running game (live, RTX 5090, 2026-12-29): 62 pairs a second at 1080p, and at 3840x2160 half side by side 56 with DLSS Performance and 51 with Quality. The jagged edges are gone; rain and debris have depth. In the running game some white splashes are in one eye only: the cause is very probably found, and a cure is built, off by default and not run in the game ([eyes] share=splashes). Menus, three loads and Quit to Desktop work in 3D (r23), but for a moment of the loading screen Edward is half dark in the right eye. Not tested in 3D: map, cutscenes, the monitor itself, a long run. Refusing ray tracing and keeping the game's frame generation off are tested with stand-ins only. | [PORTS.md](PORTS.md) "first version a person has played"; [STEREO_PLAN.md](STEREO_PLAN.md) "What r20 to r22 showed", "What r23 showed", "What r24 showed"; r16, r19 to r27 |
+| Stereo 3D | **yes** | Shipped to rayblaster on 2026-12-29, off by default, and played from Steam on an Odyssey 3D (0.1.0-dev.8, 39 minutes, no driver error). Open faults from that session are in PORTS.md: icons, close-ups in play, flat moments while the lens changes. Birds have their depth since dev.9 (live, r29). Objects torn to scraps in the right eye after a while (live, r25, r29, r33) are cured since dev.14 (share=streaming: up to 198 pieces apart without it, 0 with it; live, r35, r36). Plants missing there: a cure is on since dev.14 (share=plants), right in both eyes in r36, not proven. Close-ups are limited at cuts since dev.14 (stereo.max_crossed), not yet seen at work. Near things smeared there by the motion blur: a cure is built (the group blur), off by default; one pair in the game (r35) proves nothing. A large shadow stood in the right eye only for about 10 seconds with all cures off (live, r35), cause not proven. The right eye is 6 to 8 % brighter for moments (live, 4 of 101 pairs, r29 and r33), because each eye sets its own exposure: probably found from the shaders, cure in dev.13 (share=exposure), off by default; it ran in the game (r35) with both eyes' exposure equal. The lab build draws both eyes at 0.065 m, each with its own DLSS, in photo mode and in the running game (live, RTX 5090, 2026-12-29): 62 pairs a second at 1080p, and at 3840x2160 half side by side 56 with DLSS Performance and 51 with Quality. The jagged edges are gone; rain and debris have depth. In the running game some white splashes are in one eye only: the cause is very probably found, and a cure is built ([eyes] share=splashes), off by default; it ran in the game for 22 seconds (r26) and evened out the splashes there, with code that could mix up two hand-overs in one list, corrected in dev.12. Menus, three loads and Quit to Desktop work in 3D (r23), but for a moment of the loading screen Edward is half dark in the right eye. Not tested in 3D: map, cutscenes, the monitor itself, a long run. Refusing ray tracing and keeping the game's frame generation off are tested with stand-ins only. | [PORTS.md](PORTS.md) "first version a person has played"; [STEREO_PLAN.md](STEREO_PLAN.md) "What r20 to r22 showed", "What r23 showed", "What r24 showed"; r16, r19 to r27, r29, r33, r35, r36 |
 | Full or half width, and 3D streams | no |  |  |
 | Each eye drawn at the width the display shows | no |  |  |
 | 3D with FSR | no |  |  |
@@ -1004,6 +1004,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find out: Longer draw distance | Mirage | 4 | 1 | 7 | nobody |  |
 | Find out: Quality modes and render scale during play | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
 | Find out: Sharp textures at low render scales | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
+| Run 5×, 6× and the automatic multiplier in Resynced in 3D, at 165 Hz | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Shadows, Black Flag Resynced | 5 | 4 | 6 | nobody | a mod that loads in the game |
 | Frame generation in 3D in Resynced over the cutscene and the benchmark, with another window taking the focus, and the smudges beside the rigging against 2D | Black Flag Resynced | 4 | 2 | 6 | nobody |  |
 | Add: Settings in the Quiver panel | Mirage | 4 | 2 | 6 | nobody |  |
@@ -1035,7 +1036,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: The lab knows when the game is in the world | Shadows, Black Flag Resynced | 3 | 2 | 4 | nobody | a mod that loads in the game |
 | Give Mirage's textures the bias that DLSS needs below Native, and compare pictures | Mirage | 3 | 2 | 4 | nobody |  |
 | One start of the game alone: does its view follow the window when the picture is 1920x2160? | Black Flag Resynced | 3 | 2 | 4 | nobody |  |
-| Add an automatic frame generation multiplier for 3D | Black Flag Resynced | 3 | 3 | 3 | nobody |  |
 | Add: 2× to 6× and an automatic multiplier | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |
 | Add: Cloth moves at the frame rate | Black Flag Resynced | 3 | 3 | 3 | nobody |  |
 | Add: Cloth moves at the frame rate | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |
@@ -1101,10 +1101,10 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges | Origins, Valhalla | 4 | 1 | 7 | nobody |  |
 | Check that the mouse aims and clicks where it points at a reduced render scale | Syndicate, Unity | 4 | 1 | 7 | nobody |  |
 | Find out whether Valhalla outputs HDR and whether the upscaler survives it | Valhalla | 4 | 1 | 7 | nobody |  |
+| Half the width in a story save, with FSR, with Frame Generation loaded and with the head-tracked window | Origins | 4 | 1 | 7 | nobody |  |
 | Look at HDR frame generation on a real HDR monitor | Syndicate, Unity | 4 | 1 | 7 | the person's eyes |  |
 | Look at Unity's HDR on a real HDR monitor | Unity | 4 | 1 | 7 | the person's eyes |  |
 | Run FSR upscaling and frame generation in Unity (the matrix in FSR.md) | Unity | 4 | 1 | 7 | nobody |  |
-| The lab check of half the width: tools/lab/half-check width, tools/lab/world-look eyes | Origins | 4 | 1 | 7 | nobody |  |
 | Try Origins on a real headset | Origins | 4 | 1 | 7 | the person's eyes |  |
 | Add: Field of view | Odyssey | 4 | 2 | 6 | nobody |  |
 | Add: Sharp textures at low render scales | Syndicate, Unity | 4 | 2 | 6 | nobody |  |

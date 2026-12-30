@@ -2,7 +2,7 @@
 # A shader that reads the block takes these rows for the camera (static, judged from the shader bank, 2026-12-27).
 #   group  space  declared bytes  rows  shaders
 # rows: the first row of a field; 2-7 any of them; 23+45 every 45th from 23. c0: a matrix to clip space starts there, which may carry an
-# object: the search by value can't find that, so only the rule says it. r22-85: rows of matrices that take a place relative to the camera, by the
+# object: the search by value can't find that, so only the rule says it. Of two in a rule (c9,c13) the second is the frame before's. r22-85: rows of matrices that take a place relative to the camera, by the
 # rule alone too. Both in the second-eye build only. shaders: a digest with a name of ours, or name patterns as probe-report prints
 # them last, * for every pipeline that binds the slot (space 1 only: the main camera's block is recognised by content too), "unnamed" for
 # pipelines whose shaders aren't in the bank, or "unnamed@26,54" for those of them that draw into targets of these formats (second-eye build only).
@@ -14,9 +14,20 @@ main       3  552    0                                                    CbtCla
 lamps      3  168    c0                                                   TiledZBinLightsRenderVolume*Shape*
 particles  4  512    c9                                                   unnamed@26,54
 # Solid pieces that particles throw about, drawn into the G-buffer with a matrix of their own: the effect's place times the camera's, now (row 9)
-# and in the previous frame (13). No other solid draw without a name has an object in them. That these are the dark flying pieces, which never
+# and in the previous frame (13). That these are the dark flying pieces, which never
 # shifted (r19), is inferred; one thing doesn't fit (docs/STEREO_PLAN.md). Never run; second-eye build only.
 debris     4  512    c9,c13                                               b565e3c69c356e26be24160626690507(SolidParticles)
+# Every other draw without a name into the G-buffer whose block has a matrix to clip space in the same two places. In 44 recorded frames 13 vertex shaders do:
+# 3703c3c6 (cannonballs, at the same place in both eyes at 9 m and at 31 m, r22) and 72158dd2 (unknown) with an object in it, 11 with the camera alone. Gulls
+# are inferred: in play they had the offset of infinity at any distance (docs/STEREO_PLAN.md). A block without such a matrix there stays as it is, which the
+# DLL checks. A picture for another camera with the same formats would move too; none is in 15 captures. Not for the pipelines with 28,61,29,61,61: no
+# captured draw uses one. Not run in the game yet; second-eye build only.
+solids     4  512    c9,c13                                               unnamed@28,28,29,28,26
+# The motion blur's strength. The pass takes a place from the depth with rows 83-86 of the main block, which move, asks a view-projection of its own where that
+# was, and compares the result with the motion texture. Unmoved it is wrong for the right eye by the whole offset, so very near things get another strength
+# there: they are smeared (r29, r25). Which frame's camera it is nobody has seen; the search by value finds out, and leaves the block alone if it is
+# neither's. Static, from the shaders; not run in the game yet, and not among the groups that are shipped. Second-eye build only.
+blur       5  92     0                                                    CalculateBlurParams*
 # Hair in the second eye. Its shaders take a place relative to the camera, from row 0 of the main block, which moves, and ask the hair's own
 # shadow maps with matrices made for the unmoved one: r22-85 is 16 matrices of four rows, and each row's w gets (x, y, z) . right * distance.
 # Static: the same rows and the same sum in all variants (docs/ANVIL12_VIEW.md, "Hair too bright in the right eye"). hairlight is the
@@ -32,6 +43,26 @@ watch motionblur CalculateBlurParams*
 # (docs/STEREO_PLAN.md, "White splashes in the right eye"). Every buffer they write to is copied, so none may be missing here; SplashGPUStateReset and
 # SplashGPULargeSpawn read nothing of an eye's and never ran in a captured frame. Second-eye build only, not run in the game yet.
 watch particles SplashGPUUpdate,SplashGPUStateUpdate,SplashGPUSpawn,SplashGPUSpawnBirth
+# Moves nothing: the layout of plants on the ground. Each cluster of them takes a slot of a large buffer from a list of free ones on the card, in the order
+# in which the threads come, and the CPU then draws by the left eye's slots and gives them back by its numbers. If the right eye hands them out in another
+# order, it lacks plants. With [eyes] share=plants both passes run once for both eyes. Static, from the shaders; not seen running yet.
+watch plants ProcessScatteringOutput,InstanceStorageDeallocate
+# Moves nothing: the pass that decides which pieces of fine geometry (MPH) are loaded or unloaded. It marks them in a table of the card's and writes a list
+# that only the left eye's CPU side reads. If only the right eye marks a piece as to be unloaded, nobody takes that back, and it is drawn coarser there,
+# with gaps. With [eyes] share=streaming the pass runs once, and the right eye gets the table, 4 MB. Static, from the shaders; not run in the game yet.
+watch streaming MPHStreamBuildLoadRequests
+# Moves nothing: the pass that sets the automatic exposure from the eye's own picture and its own last value. Something black before one eye only makes that
+# eye's whole picture brighter. With [eyes] share=exposure it runs once, and the right eye gets both buffers and the texture of one texel. Its sister
+# UpdateLastExposure, at the start of the frame, only moves on what these buffers hold, and ClearExposure writes fixed numbers: both may run for each eye.
+# Static, from the shaders and captured frames; not run in the game yet.
+watch exposure UpdateExposure
+# Moves nothing: figures' skinning. It reads bones, vertices and the table of instances, nothing of a camera (static, from what the shaders bind: 219
+# variants; in all captured frames nothing else writes its 304 MB buffer). When the game copies a finished figure into a new buffer, the buffer needs no copy
+# for the right eye. In the person's session of 30 December each such copy made the right eye start again, 12 times in 39 minutes.
+watch same SkinningCompute*
+# Moves nothing: the drawing of the interface itself. Written down for some frames in a row with [eyes] interface_keep=1 and interface=N
+# (docs/STEREO_PLAN.md, "Markers at their target's depth"). Second-eye build only.
+watch interface PhoenixVS*
 # Moves nothing: the pass that puts the HUD over the finished scene. With [fg] hudless=1 it is recorded once more without the HUD, for frame generation
 # (docs/STEREO_PLAN.md, "Frame generation in 3D"). In all variants t0 is the HUD, t1 the scene and u0 the result (from their declarations). Not those for HDR
 # alone, whose result isn't what the display's 8 or 10 bits show, nor SkipPresentFinalComposite, which writes a second picture of unknown use and was
@@ -41,6 +72,7 @@ watch compose ComposeUICompute,ComposeUIComputeCalib*,ComposeUIComputeColorblind
 look       3  196    0                                                    MPHPrecomputeInstanceMVP*
 look       3  2668   22                                                   HairStrandsComputeLighting*
 look       3  520    4,6,7                                                SplashGPUSpawnBirth
+look       5  92     0                                                    CalculateBlurParams*
 look       4  32     0                                                    ClusteredDecalsCullCluster,ClusteredDecalsCullHighCluster
 look       4  48     0                                                    ClusteredDecalsCullZSection
 # Only the place from which the depth pyramid is asked: whether a thing counts as hidden, nothing else. Without them the right eye loses pieces

@@ -6,7 +6,7 @@
 
 surface = "sternlight"
 title = "Sternlight"
-has = ["fg.enabled", "fg.count", "stereo.mode", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.show"]
+has = ["fg.enabled", "fg.count", "fg.count_min", "fg.count_max", "fg.target_hz", "stereo.mode", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap", "stereo.show"]
 
 [words]
 game = "Black Flag Resynced"
@@ -46,10 +46,13 @@ apply = "restart"
 shipped = "0"
 
 [option."fg.count"]
-why = "The ini calls it `multiplier`. The mod makes at most 4×, and has no automatic choice yet. 2×, 3× and 4× have run in the game (r26, r27)"
+why = "The ini calls it `multiplier`. 2×, 3× and 4× have run in the game (r26, r27), 5×, 6× and Automatic only in the software test"
 key = "multiplier"
-help = "Frames shown for each rendered frame, in both eyes. 3× and 4× need an RTX 50 graphics card."
-drop_values = ["5", "6", "auto"]
+help = "Frames shown for each rendered frame, in both eyes. 3× to 6× need an RTX 50 graphics card. Automatic picks a multiplier that reaches the target frame rate."
+
+[option."fg.count_max"]
+why = "The game renders 30 to 40 frames a second in 3D. On a display with 165 Hz that takes 5×, so the shared 4× would keep Automatic short of its target"
+shipped = "6"
 
 [option."stereo.mode"]
 why = "The mod does nothing at all in a start without 3D, so 3D can't come on later. The game has settings that 3D doesn't work with yet. Its `sbs` always packs both eyes at half width, so it is Quiver's `hsbs` too"

@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -45,7 +46,7 @@ void* getter() { return reinterpret_cast<void*>(get<T>); }
 void* const slots[] = {setter<void*>(), setter<void*>(), setter<void*>(), setter<int>(), setter<unsigned>(), setter<double>(), setter<float>(), setter<UINT64>(),
                        getter<void*>(), getter<void*>(), getter<void*>(), getter<int>(), getter<unsigned>(), getter<double>(), getter<float>(), getter<UINT64>(), reinterpret_cast<void*>(reset)};
 
-constexpr UINT turns = 8, views = 5;
+constexpr UINT turns = 32, views = 5;  // at 6x a frame takes five turns
 struct Told {  // as in anvil12_eyes_test.cpp
   float to_clip[16], from_clip[16], to_before[16], from_before[16], place[3], up[3], right[3], ahead[3], near_plane, far_plane, tall, shape;
   UINT calls, reset;
@@ -53,6 +54,7 @@ struct Told {  // as in anvil12_eyes_test.cpp
 struct Feature {
   int generator{};  // 1, 2, ...: one of the generators, in the order they were made
   Told told{};
+  float shift{}, shift_before{};  // of the picture, as the matrices say
   unsigned handle{};  // what the caller holds points here
   ComPtr<ID3D12Device> device;
   ComPtr<ID3D12RootSignature> root;
@@ -60,6 +62,7 @@ struct Feature {
   ComPtr<ID3D12Resource> history;
   ComPtr<ID3D12DescriptorHeap> heap;
   UINT width, height, turn{}, step;
+  unsigned made_for{};  // pictures between two
 };
 void change(L* l, ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
   D3D12_RESOURCE_BARRIER x{};
@@ -85,6 +88,9 @@ NVSDK_NGX_Result generate(L* list, Feature* f, const NVSDK_NGX_Parameter* params
   auto* output = value<ID3D12Resource*>(params, NVSDK_NGX_DLSSG_Parameter_OutputInterpolated);
   const UINT index = value<UINT>(params, NVSDK_NGX_DLSSG_Parameter_MultiFrameIndex), count = value<UINT>(params, NVSDK_NGX_DLSSG_Parameter_MultiFrameCount);
   if (!picture || !motion || !depth || !output || !index || index > count) return NVSDK_NGX_Result_FAIL_InvalidParameter;
+  // As the real one (Origins, 310.9.16): fewer pictures than it was made for, but not more. EYES_NGX_EXACT=1: just as many, as another library might want it.
+  static const bool exact = setting("EYES_NGX_EXACT") != 0;
+  if (count > f->made_for || (exact && count != f->made_for)) return NVSDK_NGX_Result_FAIL_InvalidParameter;
   const auto d = picture->GetDesc(), o = output->GetDesc();
   if (d.Width != f->width || d.Height != f->height || o.Width != f->width || o.Height != f->height || value<float>(params, NVSDK_NGX_DLSSG_Parameter_MvecScaleX) != float(motion->GetDesc().Width) ||
       !value<UINT>(params, NVSDK_NGX_DLSSG_Parameter_DepthInverted) || !value<UINT>(params, NVSDK_NGX_DLSSG_Parameter_CameraMotionIncluded))
@@ -109,8 +115,12 @@ NVSDK_NGX_Result generate(L* list, Feature* f, const NVSDK_NGX_Parameter* params
   ID3D12DescriptorHeap* heaps[] = {f->heap.Get()};
   list->SetDescriptorHeaps(1, heaps), list->SetComputeRootSignature(f->root.Get()), list->SetPipelineState(f->state.Get());
   list->SetComputeRootDescriptorTable(0, {f->heap->GetGPUDescriptorHandleForHeapStart().ptr + first * f->step});
-  const int c[4] = {int(t.reset), int(index), int(count), f->generator % 2 || check == 9999 ? check : -check};  // the left eye's is made first
-  list->SetComputeRoot32BitConstants(1, 4, c, 0);
+  // EYES_CHECK=8888: motion and depth have to be moved as the matrices say that the picture is, and motion has to know how it was moved in the frame before.
+  if (index == 1) f->shift_before = f->shift, f->shift = t.to_clip[8] / (2 * t.to_clip[11]);
+  const bool told = check == 8888;
+  const int c[4] = {int(t.reset), int(index), int(count), told ? -int(std::lround(f->shift * float(motion->GetDesc().Width))) : f->generator % 2 || check == 9999 ? check : -check};  // the left eye's is made first
+  const float step = told && !t.reset ? f->shift_before - f->shift : 0;
+  list->SetComputeRoot32BitConstants(1, 4, c, 0), list->SetComputeRoot32BitConstants(1, 1, &step, 4);
   list->Dispatch((f->width + 7) / 8, (f->height + 7) / 8, 1);
   D3D12_RESOURCE_BARRIER x{D3D12_RESOURCE_BARRIER_TYPE_UAV};
   list->ResourceBarrier(1, &x);
@@ -124,7 +134,7 @@ EXPORT NVSDK_NGX_Result NVSDK_NGX_D3D12_AllocateParameters(NVSDK_NGX_Parameter**
 }
 EXPORT NVSDK_NGX_Result NVSDK_NGX_D3D12_GetCapabilityParameters(NVSDK_NGX_Parameter** out) {
   NVSDK_NGX_D3D12_AllocateParameters(out);
-  set<unsigned>(reinterpret_cast<Parameters*>(*out), NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax, getenv("EYES_NGX_MOST") ? unsigned(setting("EYES_NGX_MOST")) : 3u);
+  set<unsigned>(reinterpret_cast<Parameters*>(*out), NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax, getenv("EYES_NGX_MOST") ? unsigned(setting("EYES_NGX_MOST")) : 5u);
   return NVSDK_NGX_Result_Success;
 }
 EXPORT BOOL standin_told(int eye, void* out) {
@@ -145,7 +155,8 @@ EXPORT NVSDK_NGX_Result NVSDK_NGX_D3D12_CreateFeature(L* list, NVSDK_NGX_Feature
   const bool generator = id == NVSDK_NGX_Feature_FrameGeneration;
   f->width = value<unsigned>(params, generator ? NVSDK_NGX_Parameter_Width : NVSDK_NGX_Parameter_OutWidth), f->height = value<unsigned>(params, generator ? NVSDK_NGX_Parameter_Height : NVSDK_NGX_Parameter_OutHeight);
   if (generator) {
-    f->generator = ++g_generators;
+    f->generator = ++g_generators, f->made_for = value<unsigned>(params, NVSDK_NGX_DLSSG_Parameter_MultiFrameCount);
+    if (f->made_for > (getenv("EYES_NGX_MOST") ? unsigned(setting("EYES_NGX_MOST")) : 5u)) return delete f, NVSDK_NGX_Result_FAIL_InvalidParameter;
     printf("generator %d made: %ux%u, motion %ux%u, format %u, %u between\n", f->generator, f->width, f->height, value<unsigned>(params, NVSDK_NGX_DLSSG_Parameter_InternalWidth),
            value<unsigned>(params, NVSDK_NGX_DLSSG_Parameter_InternalHeight), value<unsigned>(params, NVSDK_NGX_DLSSG_Parameter_BackbufferFormat), value<unsigned>(params, NVSDK_NGX_DLSSG_Parameter_MultiFrameCount));
     fflush(stdout);
@@ -158,7 +169,7 @@ EXPORT NVSDK_NGX_Result NVSDK_NGX_D3D12_CreateFeature(L* list, NVSDK_NGX_Feature
   const D3D12_DESCRIPTOR_RANGE ranges[] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, generator ? 3u : 2u, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, generator ? 3u : 2u}};
   D3D12_ROOT_PARAMETER p[2]{};
   p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, p[0].DescriptorTable = {2, ranges};
-  p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, p[1].Constants = {0, 0, 4};
+  p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, p[1].Constants = {0, 0, 5};
   const D3D12_ROOT_SIGNATURE_DESC rd{2, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
   ComPtr<ID3DBlob> blob;
   D3D12_COMPUTE_PIPELINE_STATE_DESC c{};
