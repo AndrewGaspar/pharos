@@ -303,7 +303,12 @@ class Launch:
         self.riding = self.held("ride", 12) > 7.5
         if self.riding: self.do("key", I, "e", "--hold", 600); self.pause(3); self.shot("dismounted")
         else: self.note("on foot, by the speed: is x (held) and then e right for the mount?", True)
-    def go(self, *place): self.do("teleport", I, *place, timeout=180); self.pause(5)
+    def go(self, *place):
+        try: self.do("teleport", I, *place, "--tolerance", 3, timeout=180)
+        except Stop as e:  # the player climbs or the camera still moves by itself: once more
+            if e.code != 1: raise
+            self.pause(4); self.do("teleport", I, *place, "--tolerance", 5, timeout=180)
+        self.pause(5)
     def market(self): self.step("teleport", lambda: self.go("alexandria-port")); self.around("market")
     def hall(self):
         self.step("teleport far", lambda: self.go("siwa-buried-hall")); self.look("hall", 12); self.around("hall-turn", -5); self.held("hall-walk", 4)
