@@ -23,6 +23,11 @@ debris     4  512    c9,c13                                               b565e3
 # DLL checks. A picture for another camera with the same formats would move too; none is in 15 captures. Not for the pipelines with 28,61,29,61,61: no
 # captured draw uses one. Not run in the game yet; second-eye build only.
 solids     4  512    c9,c13                                               unnamed@28,28,29,28,26
+# The motion blur's strength. The pass takes a place from the depth with rows 83-86 of the main block, which move, asks a view-projection of its own where that
+# was, and compares the result with the motion texture. Unmoved it is wrong for the right eye by the whole offset, so very near things get another strength
+# there: they are smeared (r29, r25). Which frame's camera it is nobody has seen; the search by value finds out, and leaves the block alone if it is
+# neither's. Static, from the shaders; not run in the game yet, and not among the groups that are shipped. Second-eye build only.
+blur       5  92     0                                                    CalculateBlurParams*
 # Hair in the second eye. Its shaders take a place relative to the camera, from row 0 of the main block, which moves, and ask the hair's own
 # shadow maps with matrices made for the unmoved one: r22-85 is 16 matrices of four rows, and each row's w gets (x, y, z) . right * distance.
 # Static: the same rows and the same sum in all variants (docs/ANVIL12_VIEW.md, "Hair too bright in the right eye"). hairlight is the
@@ -42,6 +47,10 @@ watch particles SplashGPUUpdate,SplashGPUStateUpdate,SplashGPUSpawn,SplashGPUSpa
 # in which the threads come, and the CPU then draws by the left eye's slots and gives them back by its numbers. If the right eye hands them out in another
 # order, it lacks plants. With [eyes] share=plants both passes run once for both eyes. Static, from the shaders; not seen running yet.
 watch plants ProcessScatteringOutput,InstanceStorageDeallocate
+# Moves nothing: the pass that decides which pieces of fine geometry (MPH) are loaded or unloaded. It marks them in a table of the card's and writes a list
+# that only the left eye's CPU side reads. If only the right eye marks a piece as to be unloaded, nobody takes that back, and it is drawn coarser there,
+# with gaps. With [eyes] share=streaming the pass runs once, and the right eye gets the table, 4 MB. Static, from the shaders; not run in the game yet.
+watch streaming MPHStreamBuildLoadRequests
 # Moves nothing: figures' skinning. It reads bones, vertices and the table of instances, nothing of a camera (static, from what the shaders bind: 219
 # variants; in all captured frames nothing else writes its 304 MB buffer). When the game copies a finished figure into a new buffer, the buffer needs no copy
 # for the right eye. In the person's session of 30 December each such copy made the right eye start again, 12 times in 39 minutes.

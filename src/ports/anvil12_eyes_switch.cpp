@@ -551,6 +551,7 @@ ComPtr<ID3D12Resource> picture(IDXGISwapChain* chain) {
   return left;
 }
 void pictures(IDXGISwapChain* chain, Q* queue) {
+  particles::drift(queue);
   for (auto& r : g_readers)
     if (r.waiting && r.worker.done()) look(r);
   const bool keep = g_wish.save != g_saved;
@@ -868,7 +869,7 @@ void read_settings(bool first) {
   g_wish.readers = std::clamp(atoi(text(L"readers", L"99").c_str()), 0, 99);
   g_wish.batch = std::clamp(atoi(text(L"batch", L"16").c_str()), 1, 1024);
   g_wish.tails = atoi(text(L"tails").c_str()) != 0;
-  particles::turn(text(L"share"));
+  particles::turn(text(L"share")), g_set.streaming_check = unsigned(std::max(0, atoi(text(L"streaming_check").c_str())));
   g_wish.after = unsigned(atoi(text(L"after", L"300").c_str()));
   g_wish.spare_video = atof(text(L"spare_video", L"1").c_str()), g_wish.spare_system = atof(text(L"spare_system", L"6").c_str());
   const auto either = [&](const wchar_t* key, const wchar_t* fallback = L"") {
@@ -921,7 +922,7 @@ void read_settings(bool first) {
                                                       {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
-    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : fault == "quads" ? Settings::quads : fault == "once" ? Settings::once : Settings::none;
+    g_set.fault = fault == "delay" ? Settings::delay : fault == "narrow" ? Settings::narrow : fault == "full" ? Settings::full : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : fault == "quads" ? Settings::quads : fault == "once" ? Settings::once : Settings::none;
     g_saved = g_wish.save, g_recorded = g_wish.record, g_interface = g_wish.interface_;
     interface_::start(atoi(text(L"interface_keep").c_str()) != 0);
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource

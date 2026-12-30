@@ -126,7 +126,7 @@ void keep(List& l, const ComPtr<ID3D12Resource>& r) {
 // What passes of the simulation have written on the left list alone goes to the right eye's buffers, on both lists.
 void settle(List& l) {
   if (l.shared.pending.empty()) return;
-  keep(l, l.shared.room);
+  keep(l, l.shared.rooms[l.shared.kind].buffer);
   particles::settle(l.shared, l.left, l.right.Get());
 }
 void settle(const void* list) {
@@ -249,13 +249,14 @@ void WINAPI pipeline_set(L* self, ID3D12PipelineState* pipeline) {
   Fault fault;
   set_pipeline(*l, pipeline), real<&L::SetPipelineState>(l->right.Get(), pipeline);
 }
-// Whether this is a pass, of the simulation or of the plants, that the right list leaves out. Asked before the left list gets it. Each pass is judged for itself: one that
+// Whether this is a pass, of the simulation, the plants or the streaming, that the right list leaves out. Asked before the left list gets it. Each pass is judged for itself: one that
 // can't be shared runs for both eyes, from what the ones before it have left.
 bool runs_once(List& l) {
   const auto& s = l.stage[1];
   if (l.pipeline && !l.pipeline->same.empty() && s.root) particles::same_for_both(*l.pipeline, *s.root, s.values);
-  if (l.pipeline && !l.pipeline->once.writes.empty() && particles::on(l.pipeline->once.plants)) {
-    if (l.shared.plants != l.pipeline->once.plants) settle(l);
+  if (l.pipeline && l.pipeline->once.kind == rows::streaming && g_set.streaming_check && s.root) particles::look(*l.pipeline, *s.root, s.values);
+  if (l.pipeline && !l.pipeline->once.writes.empty() && particles::on(l.pipeline->once.kind)) {
+    if (l.shared.kind != l.pipeline->once.kind) settle(l);
     if (l.type != D3D12_COMMAND_LIST_TYPE_DIRECT || l.predicated || !s.root) EYES_NOTE("a pass that could run once is on another kind of list, or under a condition: it runs for both eyes (%s)", l.pipeline->shaders.c_str());
     else if (particles::take(l.shared, *l.pipeline, *s.root, s.values)) return true;
   }
@@ -550,7 +551,7 @@ void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
   l.active = false, l.open = true;
   l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.turns.clear(), l.lamps.clear(), l.huds.clear(), l.items.clear();
   l.bound = {};
-  l.shared.pending.clear(), l.shared.seen.clear(), l.shared.room.Reset();
+  l.shared = {};
   l.gbuffer = l.rays = l.predicated = false;
   l.stage[0] = l.stage[1] = {}, l.heaps[0] = l.heaps[1] = nullptr;
   uses(l, l.pipeline = pipeline_of(l.object = pipeline));
@@ -866,7 +867,8 @@ void touch(const Want& w) {
     shard_of(va).touched.push_back(&b);
   }
   if (!b.res) return;
-  b.wanted = UINT(std::min<UINT64>(std::max(b.wanted, size), b.res->va + b.res->size - va)) & ~15u;
+  // A block that is bound without a descriptor has the rule's size, which needn't be whole rows: its last one belongs to it all the same.
+  b.wanted = UINT(std::min<UINT64>((std::max(b.wanted, size) + 15) & ~15u, b.res->va + b.res->size - va)) & ~15u;
   b.main |= base == camera::layout.base && u.space == camera::layout.space;
   if (cares) b.last = u.pipeline, b.last_space = u.space;
   if (cares)

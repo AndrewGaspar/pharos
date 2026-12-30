@@ -61,6 +61,38 @@ int main(int count, char** files) {
   expect("the sun's shadow map: no perspective", block({.02, 0, 0, 0, 0, .02, 0, 0, 0, 0, -.001, 0, 0, 0, 0, 1}, main_of_others, -6289), View::other);
   expect("no camera at all", Block(5376 / 4), View::none);
 
+  // A block of 92 bytes with a view-projection in its first four rows, as Resynced's motion blur has it: of this frame or of the one before, and with a third row
+  // that holds anything. The search by value says whose it is, and the move gives what a camera beside that one would have.
+  for (const bool before : {false, true}) for (const bool odd : {false, true}) {
+    Main m;
+    auto turned = block(now, now);
+    put(turned, 128, {std::cos(.02), std::sin(.02), 0, -6268.4, 0, 0, -1, 2315.3, -std::sin(.02), std::cos(.02), 0, 7.1, 0, 0, 0, 1});
+    read(turned.data(), turned.size(), m);
+    const auto& right = before ? m.right_before : m.right;
+    const auto& eye = before ? m.eye_before : m.eye;
+    const float* place = turned.data() + (before ? 32 : 16);
+    const auto of = [&](double beside) {
+      std::vector<float> b(23, 0);
+      double view[3][4];
+      for (int r = 0; r < 3; ++r) {
+        view[r][3] = 0;
+        for (int i = 0; i < 3; ++i) view[r][i] = place[i * 4 + r], view[r][3] -= view[r][i] * (eye[i] + right[i] * beside);
+      }
+      for (int i = 0; i < 4; ++i) b[i] = float(fx * view[0][i] + .0005 * view[2][i]), b[4 + i] = float(fy * view[1][i]), b[12 + i] = float(-view[2][i]);
+      b[11] = .1f;
+      if (odd) b[8] = 3, b[9] = 1, b[10] = 4;
+      b[16] = 8, b[17] = .5f, b[18] = 1, b[19] = .25f, b[20] = 2;
+      return b;
+    };
+    auto got = of(0);
+    const auto want = of(.066);
+    const auto fields = find(got.data(), got.size(), m, {0});
+    move(got.data(), fields, m, .066);
+    bool good = fields.size() == 1 && fields[0].kind == anvil12::camera::Kind::rows && fields[0].vectors == 4 && fields[0].before == before;
+    for (int i = 0; i < 23; ++i) good &= (i >= 8 && i < 12) || std::abs(got[i] - want[i]) < 3e-3;
+    printf("%s: the motion blur's matrix, of %s%s: %s\n", good ? "right" : "WRONG", before ? "the frame before" : "this frame", odd ? ", with anything in its third row" : "", describe(fields).c_str()), failed += !good;
+  }
+
   std::map<std::string, unsigned> found;
   for (int i = 1; i < count; ++i) {
     std::ifstream in(files[i]);
@@ -86,6 +118,6 @@ int main(int count, char** files) {
     }
   }
   for (const auto& [what, n] : found) printf("captured: %u %s\n", n, what.c_str());
-  puts(failed ? "FAILED" : "PASSED");
+  puts(failed ? "FAILED: the camera test" : "  the camera test: all right");  // "PASSED" is the last line of the whole run alone: tools/lab/eyes-test looks for it
   return failed != 0;
 }

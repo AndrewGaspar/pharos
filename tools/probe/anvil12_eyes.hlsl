@@ -65,6 +65,13 @@ float3 colour(uint n) { return frac(float3(.61, .37, .83) * (n + 1)) * .8 + .2; 
   // A map around the objects, asked with the place relative to the eye: rows 22 to 24.
   float4 there = float4(objects[3].at - scene[57].xyz, 1);
   c.b += .4 * saturate(dot(own[22], there)) * saturate(dot(own[23], there) + dot(own[24], there));
+  // As Resynced's motion blur: a place from this eye's depth (2.5 m above, 40 m below), and how far it was from here in the frame before by a matrix of its own
+  // (rows 6 to 9). The camera itself moves less than the threshold.
+  if (any(own[9])) {
+    float4 p = float4(scene[57].xyz + ray.Direction * (id.y < 18 ? 2.5 : 40), 1);
+    float2 was = float2(dot(own[6], p), dot(own[7], p)) / dot(own[9], p);
+    c.b += .5 * saturate((length(was - ndc) - .03) * 100);
+  }
   c.r = c.r * .8 + scene[300].x * .1 + own[30].x * .1;  // far behind all that can move, and new in every frame
   c.g += kept[id.y % 32].x * .3 + kept[32 + id.y % 32].x * .2;
   // The last frame's, although this list fills it anew. A value colours four pixels, so that its rounding can't turn a whole row.
@@ -224,6 +231,23 @@ P planted(uint v : SV_VertexID, uint i : SV_InstanceID) {
   o.p = at.w ? view_clip(at.xyz + float3((q.x - .5) * .35, 0, (q.y - .5) * .4)) : float4(2, 2, 0, 1);
   o.uv = float2(q.y, 0), o.n = small.y;
   return o;
+}
+// EYES_STREAM=1: fine geometry that is loaded in pieces, as Resynced's. A table (args_out: 32 bytes, then 20 for each piece, with its state in bits 29 to 31) says
+// what is there. A pass marks pieces that are of little use as "to be unloaded" (5 becomes 6) and lists them (predicate_out) for the CPU, which loads them again
+// four frames later. What little use is depends on where the eye is. What isn't there isn't drawn here.
+static const uint pieces = 16;
+[numthreads(16, 1, 1)] void stream_start(uint3 id : SV_DispatchThreadID) { args_out.Store(32 + id.x * 20, 5u << 29 | id.x); }
+[numthreads(16, 1, 1)] void stream_decide(uint3 id : SV_DispatchThreadID) {
+  const uint now = args_out.Load(32 + id.x * 20);
+  const bool useless = (id.x + uint(scene[57].x * 10 + 1000.5)) % 4 == small.x % 4, goes = now >> 29 == 5 && useless;
+  if (goes) args_out.Store(32 + id.x * 20, 6u << 29 | (now & 0x1fffffff));
+  predicate_out.Store(id.x * 4, goes ? 1 : 0);
+}
+[numthreads(1, 1, 1)] void stream_load() { args_out.Store(32 + small.x * 20, 5u << 29 | small.x); }
+[numthreads(64, 1, 1)] void stream_show(uint3 id : SV_DispatchThreadID) {
+  const uint p = id.x / 4, k = id.x % 4;
+  const bool there = (args_out.Load(32 + p * 20) & 0x60000000) == 0x20000000;
+  history_out[id.x] = float4(8.4 + p % 8 * .5, 12, 1.2 + p / 8 * 1.2 + k * .25, there ? 1 : 0);
 }
 // EYES_FIGURE: what a figure's skinning gives: other places in each frame, the same for both eyes.
 [numthreads(4, 1, 1)] void skin(uint3 id : SV_DispatchThreadID) { history_out[id.x] = float4(9 + id.x * .5, 12, 2 + small.x % 8 * .1, 1); }

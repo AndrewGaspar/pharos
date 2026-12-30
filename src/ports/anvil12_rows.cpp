@@ -104,7 +104,7 @@ void read() {
       if (list == "motionblur") g_blur.insert(key);
       if (list == "compose") g_compose.insert(key);
       if (list == "interface") g_interface.insert(key);
-      if (std::string where; (list == "particles" || list == "plants" || list == "same") && words >> where) {
+      if (std::string where; (list == "particles" || list == "plants" || list == "streaming" || list == "same") && words >> where) {
         std::vector<Slot> slots;
         for (const auto& s : split(where)) {
           Slot slot{};
@@ -117,7 +117,7 @@ void read() {
         }
         if (slots.empty()) ACO_LOG("shift: no list of what the shader %s writes: %s", key.c_str(), where.c_str());
         else if (list == "same") g_same[key] = slots;
-        else g_once[key] = {slots, list == "plants"};
+        else g_once[key] = {slots, list == "plants" ? plants : list == "streaming" ? streaming : splashes};
       }
       continue;
     }

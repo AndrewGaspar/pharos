@@ -992,6 +992,32 @@ jitter), so its lens is probably that frame's. *No captured frame has a changing
 constant other lens at byte 640: at most 8 pixels differ from a camera beside the left one, with dev.8 and the first dev.10 up to 148,592. *Other views stay out:* `tools/probe/anvil12_camera_test.cpp` with made-up views, and with all
 3,008 blocks of the captured frames, where the old rule and this one agree on each. *Not known:* reflections, menus and the map were never captured. The log says how often the lens differs, whether it was the last frame's, and if a frame has two.
 
+### Torn nets in the right eye (30 December 2026)
+
+*Seen in the lab (r29, dev.9; one object in r25, dev.6):* in the right eye alone single things are drawn much coarser, with gaps: a crate, nets on a wall, a barrel's hoops. They stay so for the whole flight, while others of their kind beside them are whole.
+
+*Probable cause, found twice independently, from the shaders and captures only:* the game loads its fine geometry (MPH) in pieces. A table on the card, 4,096,032 bytes with 20 for each piece, says in bits 29 to 31 what is there. One pass a frame,
+`MPHStreamBuildLoadRequests`, marks wanted pieces as requested and pieces of little use as to be unloaded, and writes a list that the CPU reads. Each eye had a table and decided by its own camera, but the CPU only ever gets the left eye's list. A piece
+that only the right eye marks as to be unloaded stays loaded, nobody takes the mark back, and `MPHCullClusters` counts it as missing. Pieces are only unloaded when the memory for them is full, which fits that it came after a second load. *Not seen in the game:* the two tables apart.
+
+*Cure:* `[eyes] share=streaming`, off by default: that pass runs once, and the right eye gets the whole table every frame, 4 MB. Pieces that only the right eye sees at its edge get the left eye's priority. `[eyes] streaming_check=N`, for the lab, logs every N
+frames how many pieces differ between the tables and how many are there for one eye only. With the cure off that has to rise above 0 in a flight, or the explanation is wrong. *Not run in the game.*
+
+### More than one hand-over in a command list (30 December 2026)
+
+*Found by reading, dev.7 to dev.11:* what runs once goes to the right eye through one buffer on the card, and each time from its beginning. The right list only runs when the left one is through, so if a list handed over twice, the right eye found the second
+contents both times: wrong bytes where the buffers differ. In all captured frames the listed splash passes stand together, and r26 logged one copy a frame; for plants there is no capture. *Cure:* each hand-over takes the place behind the last one, each
+kind has a buffer of its own, and if it can't grow the pass runs for both eyes, with a line in the log. `share=` isn't to be used with dev.7 to dev.11.
+
+### Near things smeared in the right eye by the motion blur (30 December 2026)
+
+In flights of 29 and 30 December palm leaves and an awning less than about 3 m away are smeared sideways in the right eye alone, with motion blur on (seen in the pictures of both eyes). The motion
+vectors aren't it: both eyes' motion textures of 8 recorded frames agree (measured). `CalculateBlurParams*` takes a place from the depth with rows 83 to 86 of the main block, which move, asks a matrix
+in its own block (space 5, rows 0, 1 and 3) where that was, and changes the blur's strength where the answer is further from the motion texture than a threshold (static, from the shader). That matrix
+didn't move, so in the right eye the answer is wrong by the whole offset, which only near things have enough of. The rule `blur` moves it. Whether it is the last frame's camera or this one's isn't known
+from a capture; the search by value tells them apart. **Not shipped on and not seen in the game**: the group has to be named in `[eyes] groups=`. In the test program a pass of the same kind is compared
+with a camera beside the left one, with the group and without.
+
 ### The interface, written down for some frames (30 December 2026)
 
 *Built and tested in software, not run in the game.* For the rule that puts markers at their target's depth: `[eyes] interface_keep=1` at the start, then `interface=N` with a new number N at any time while 3D is on. For `interface_frames` frames (120)

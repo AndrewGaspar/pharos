@@ -694,6 +694,22 @@ int picture(UINT frames, double stand, const char* file) {
     srv(planted_table, 1, plant_store.Get(), 16, 0, plant_slots * 4);
   }
 
+  // EYES_STREAM=1: every 20 frames four of 16 pieces of geometry are marked as to be unloaded. Four frames later the CPU knows which, and loads them again.
+  // As with the particles, the camera that decides is always the left eye's: with STAND this is what one decision for both eyes looks like from beside.
+  const bool streams = getenv("EYES_STREAM");
+  constexpr UINT stream_pieces = 16;
+  ComPtr<ID3D12PipelineState> stream_start, stream_decide, stream_load, stream_show;
+  ComPtr<ID3D12Resource> stream_loaded, stream_list, stream_store, stream_back;
+  const UINT* stream_read{};
+  if (streams) {
+    stream_start = compute("stream_start"), stream_decide = compute("stream_decide"), stream_load = compute("stream_load"), stream_show = compute("stream_show");
+    planted = graphics("planted", "plain", false);
+    stream_loaded = committed(def, buffer(512, true), uav), stream_list = committed(def, buffer(256, true), uav), stream_store = committed(def, buffer(stream_pieces * 4 * 16, true), uav);
+    stream_back = committed(D3D12_HEAP_TYPE_READBACK, buffer(256), D3D12_RESOURCE_STATE_COPY_DEST), stream_read = map<UINT>(stream_back.Get());
+    uavs(plant_table, 1, stream_loaded.Get(), 0, 128), uavs(plant_table, 2, stream_list.Get(), 0, 64), uavs(plant_table, 5, stream_store.Get(), 16, stream_pieces * 4);
+    srv(planted_table, 1, stream_store.Get(), 16, 0, stream_pieces * 4);
+  }
+
   // EYES_FIGURE=1: from frame 40 on a new buffer holds a figure that was copied there from the skinning's output. 2: it is filled again in every frame, after it
   // was drawn from, so it always shows the frame before.
   const int figures = getenv("EYES_FIGURE") ? atoi(getenv("EYES_FIGURE")) : 0;
@@ -708,6 +724,8 @@ int picture(UINT frames, double stand, const char* file) {
   // EYES_PARTICLES=1: two sets of particles, simulated by the lists of two workers at once, with what Resynced's have: tiles, a clear of the counters
   // before, and memory that something else takes over behind them. The camera that simulates is always the left eye's: with STAND this is what one
   // simulation for both eyes looks like from beside. 2: from frame 100 on a view is written anew after the pass that uses it was recorded.
+  // 3: the pass that isn't of the simulation stands between its two, reads what the first has written, and the second writes to the same buffers once more.
+  // 4: as 3, and the two lists are submitted the other way round than they were begun.
   const int drops_of = getenv("EYES_PARTICLES") ? atoi(getenv("EYES_PARTICLES")) : 0;
   constexpr UINT drop_count = 256, before_them[2] = {0, 32};  // the second set's view doesn't begin where the buffer does
   auto depths = compute("depths"), drop_clear = compute("drop_clear"), drop_update = compute("drop_update"), drop_birth = compute("drop_birth"), drop_light = compute("drop_light");
@@ -1162,9 +1180,12 @@ int picture(UINT frames, double stand, const char* file) {
       for (int i = 0; i < 3; ++i) own[80 + i] = float(there.eye[i]), own[84 + i] = float(before.eye[i]);
       const UINT whole[4] = {3, 1, 4, 1};  // no matrix: such a row must stay
       memcpy(own + 112, whole, sizeof(whole));
+      // Rows 6 to 9: where the frame before saw a place, as Resynced's motion blur asks it. The third row is in no use there and here.
+      const M was = lens(fx * f.zoom_before, fy * f.zoom_before, 0, 0) * before.to_view();
+      for (int i = 0; i < 16; ++i) own[24 + i] = float(was.m[i / 4][i % 4]);
     }
     const UINT simulates_at = 851968 + (frame % 16) * 8192;
-    if (drops_of) {
+    if (drops_of || streams) {
       const auto theirs = scene(camera_at(frame), 0);
       memcpy(mapped + simulates_at, theirs.v.data(), scene_size);
       for (int r = 0; r < 3; ++r) memcpy(own + 48 + r * 4, theirs.v.data() + 16 + r * 4, 12), own[60 + r] = float(here.eye[r]);
@@ -1184,7 +1205,7 @@ int picture(UINT frames, double stand, const char* file) {
     const UINT base = slot * 32;
     for (UINT t = 0; t < kinds; ++t) {
       dev->CopyDescriptorsSimple(table - 2, place(visible.Get(), (base + t) * table + 2), place(staging.Get(), t * table + 2), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + (t >= depth_table && t < scrap_table ? simulates_at : at), scene_size}, b{upload->GetGPUVirtualAddress() + at + own_at + (t == solid_table ? 512 : t == plain_solid_table ? 1024 : 0), 512};
+      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + ((t >= depth_table && t < scrap_table) || (streams && t == plant_table) ? simulates_at : at), scene_size}, b{upload->GetGPUVirtualAddress() + at + own_at + (t == solid_table ? 512 : t == plain_solid_table ? 1024 : 0), 512};
       dev->CreateConstantBufferView(&a, place(visible.Get(), (base + t) * table));
       dev->CreateConstantBufferView(&b, place(visible.Get(), (base + t) * table + 1));
     }
@@ -1266,6 +1287,18 @@ int picture(UINT frames, double stand, const char* file) {
       }
       change(l, plant_store.Get(), uav, read);
     }
+    if (streams) {
+      const auto pass = [&](ID3D12PipelineState* p, UINT value) { l->SetComputeRoot32BitConstant(1, value, 0), dispatch(l, p, plant_table, 1, 1), done_writing(l); };
+      if (!frame) pass(stream_start.Get(), 0);
+      for (UINT p = 0; frame > relaid && frame % relaid == known && p < stream_pieces; ++p)
+        if (stream_read[p]) pass(stream_load.Get(), p);
+      if (frame && frame % relaid == 0) {
+        pass(stream_decide.Get(), frame / relaid);
+        change(l, stream_list.Get(), uav, from), l->CopyBufferRegion(stream_back.Get(), 0, stream_list.Get(), 0, stream_pieces * 4), change(l, stream_list.Get(), from, uav);
+      }
+      pass(stream_show.Get(), 0);
+      change(l, stream_store.Get(), uav, read);
+    }
     if (figures) {
       l->SetComputeRoot32BitConstant(1, frame, 0), dispatch(l, skin.Get(), skin_table, 1, 1);
       if (frame == figure_from) {
@@ -1316,10 +1349,12 @@ int picture(UINT frames, double stand, const char* file) {
           change(g, particles[w].Get(), read, uav);
           simulate(drop_clear.Get(), simulate_table, 1, 0, 0), done_writing(g);
           simulate(drop_update.Get(), simulate_table, drop_count / 64, 0, 0), done_writing(g, particles[w].Get());
+          const bool between = drops_of >= 3;
+          if (between) simulate(drop_light.Get(), simulate_table, drop_count / 64, 0, 0), done_writing(g);
           simulate(drop_birth.Get(), simulate_table, 1, frame + w * 7, 0);
           if (w) change(g, particles[w].Get(), uav, read), change(g, particles[w].Get(), read, uav);  // no other work before the barrier
           else done_writing(g);
-          simulate(drop_light.Get(), simulate_table, drop_count / 64, 0, 0);
+          if (!between) simulate(drop_light.Get(), simulate_table, drop_count / 64, 0, 0);
           alias(g, counters[w].Get(), scrap[w].Get());
           simulate(drop_clear.Get(), scrap_table, 1, 0, 9);
           change(g, particles[w].Get(), uav, read), change(g, lights_of[w].Get(), uav, read);
@@ -1433,6 +1468,17 @@ int picture(UINT frames, double stand, const char* file) {
         l->SetGraphicsRoot32BitConstants(1, 2, constants, 0), l->DrawInstanced(4, 1 + c % 4, 0, 0);
       }
       change(l, plant_store.Get(), read, uav);
+    }
+    if (streams) {
+      const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
+      l->RSSetViewports(1, &whole);
+      l->SetPipelineState(planted.Get());
+      l->SetGraphicsRootDescriptorTable(0, shown(base + planted_table));
+      for (UINT p = 0; p < stream_pieces; ++p) {
+        const UINT constants[2] = {p, p};
+        l->SetGraphicsRoot32BitConstants(1, 2, constants, 0), l->DrawInstanced(4, 4, 0, 0);
+      }
+      change(l, stream_store.Get(), read, uav);
     }
     if (figure) {
       const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
@@ -1632,6 +1678,7 @@ int picture(UINT frames, double stand, const char* file) {
     }
     ID3D12CommandList* all[workers + 3] = {first.list.Get()};
     for (UINT w = 0; w < workers; ++w) all[w + 1] = worker[w].list.Get();
+    if (drops_of == 4) std::swap(all[1], all[2]);
     all[workers + 1] = last.list.Get(), all[workers + 2] = out.list.Get();
     auto* c = async.open(slot);
     dispatch(c, later.Get(), once_table, 1, 1);

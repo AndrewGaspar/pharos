@@ -36,6 +36,7 @@ struct Settings {
   unsigned report = 512;      // frames from one line about the constants to the next
   int helpers = 5;            // threads that help with a submission's constants
   UINT64 cached{};            // upload memory in blocks of this size is made readable for the CPU: see cached_memory()
+  std::atomic<unsigned> streaming_check{};  // every so many frames the log says how far the eyes' tables of loaded geometry are apart; 0: never. For the lab
   std::atomic<bool> copies{};  // everything has its copy. Else the hooks only keep records
   std::atomic<bool> stereo{};  // second lists are recorded; needs the copies
   std::atomic<bool> submit{};  // and submitted
@@ -46,8 +47,8 @@ struct Settings {
   // rest: what the GPU is to copy of the constants stays as it was; nolist: its list can't be made, so the CPU has to copy; seldom: that in 16 frames of 32. old: lists
   // without a second one never end; rays: ray tracing that begins doesn't stop the right eye's lists.
   // still: what NVIDIA's held-off generator does with the finished picture isn't repeated for the right eye; once: until that was noticed.
-  // quads: what the game draws after its HUD's pass isn't noticed.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads } fault{};
+  // quads: what the game draws after its HUD's pass isn't noticed. narrow: the room for what runs once has to grow within a list; full: and may not.
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads, narrow, full } fault{};
 };
 extern Settings g_set;
 
@@ -382,7 +383,7 @@ void report(double frames);
 void forget();  // with the GPU idle
 }  // namespace lamps
 
-// Passes that run once for both eyes: a simulation of particles ([eyes] share=splashes), the layout of plants (share=plants). anvil12_eyes_particles.cpp. All but turn() and check() belong to one list, and to
+// Passes that run once for both eyes: a simulation of particles ([eyes] share=splashes), the layout of plants (share=plants), what the game loads of its fine geometry (share=streaming). anvil12_eyes_particles.cpp. All but turn() and check() belong to one list, and to
 // the thread that records it.
 namespace particles {
 struct Range {
@@ -394,18 +395,25 @@ struct Shared {  // by one list since its Reset
     const Descriptors* heap;
     UINT64 at;
     Range range;
-    bool plants;
+    rows::Kind kind;
   };
-  bool plants{};                 // what `pending` is of: only one of the two at a time
+  struct Room {  // where the left list leaves its results for the right one
+    ComPtr<ID3D12Resource> buffer;
+    UINT64 used{};  // by this list, from the beginning: each settle() gets a place of its own behind the last one's
+    UINT64 all{};   // of this kind by this list, in every room that it has had
+  };
+  rows::Kind kind{};             // what `pending` is of: only one at a time
   std::vector<Range> pending;    // written by the left list alone, and not in the right eye's buffers yet
   std::vector<Seen> seen;
-  ComPtr<ID3D12Resource> room;  // large enough for `pending`
+  Room rooms[rows::kinds];      // that of `kind` has room for `pending` behind what is used
 };
 void turn(const std::string& share);
-bool on(bool plants);
+bool on(rows::Kind kind);
 bool take(Shared& s, const Pipeline& pipeline, const Root& root, const std::vector<UINT64>& values);  // true: the right list leaves this pass out
 bool touched(const Shared& s, UINT n, const D3D12_RESOURCE_BARRIER* b);  // by one of these barriers, so settle() has to come first
-void settle(Shared& s, ID3D12GraphicsCommandList* left, ID3D12GraphicsCommandList* right);  // the caller keeps `room` until the GPU is done
+void settle(Shared& s, ID3D12GraphicsCommandList* left, ID3D12GraphicsCommandList* right);  // before it, the caller sees to it that the room of this kind lives until the GPU is done
+void look(const Pipeline& pipeline, const Root& root, const std::vector<UINT64>& values);  // remembers the table that says what is loaded, for drift()
+void drift(ID3D12CommandQueue* queue);  // [eyes] streaming_check, between two frames: how far the two eyes' tables are apart
 void same_for_both(const Pipeline& pipeline, const Root& root, const std::vector<UINT64>& values);  // marks what this pass writes
 void check(ID3D12CommandQueue* queue, const Shared& s);  // just before both lists are submitted
 void report(double frames);

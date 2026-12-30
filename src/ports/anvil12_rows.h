@@ -48,10 +48,12 @@ struct Slot {
   UINT base, space;
 };
 // Where this compute shader writes, if it is a pass that may run once for both eyes: of the particles' simulation ("watch particles <digest>
-// u0/space5,u0/space3"), or one that lays out plants ("watch plants <digest> ..."); else empty.
+// u0/space5,u0/space3"), or one that lays out plants ("watch plants <digest> ..."), or decides which pieces of fine geometry are loaded ("watch
+// streaming <digest> ..."); else empty.
+enum Kind : unsigned { splashes, plants, streaming, kinds };
 struct Once {
   std::vector<Slot> writes;
-  bool plants{};
+  Kind kind{};
 };
 // Where it writes, if it gives the same result for both eyes in any case, such as the skinning of figures ("watch same <digest> u0/space2"); else empty.
 std::vector<Slot> same(const std::vector<std::string>& digests);
