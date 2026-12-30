@@ -673,12 +673,27 @@ HRESULT WINAPI launch2(IUnknown* self, void* code, UINT x, UINT y, UINT z, UINT 
 // things in it, so nothing there hangs on the eye; and it builds only when that changes, so a copy would stay empty after a switch to 3D.
 using Structure = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC;
 using Written = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC;
+// The right eye's rays run after the whole of the left one's list. So a list that traces and then builds would write what they still read, or read it half
+// written: the game's own barriers are for its own order. Hence one for everything before each build and one behind it, on the game's list.
+template <class F>
+void builds(L4* self, F&& work) {
+  if (t_alone) return work();
+  settle(self);
+  rays_traced();
+  auto* l = list_of(self);
+  if (l) l->rays = l->builds = true, l->rebuilds |= l->traces;
+  const bool guard = l && l->active && g_set.fault != Settings::bare;
+  D3D12_RESOURCE_BARRIER all{};
+  all.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+  if (guard) real<&L::ResourceBarrier>(self, 1u, &all);
+  work();
+  if (guard) real<&L::ResourceBarrier>(self, 1u, &all);
+}
 void WINAPI build(L4* self, const Structure* d, UINT n, const Written* w) {
-  if (!t_alone) {
-    rays_traced();
-    if (auto* l = list_of(self)) l->rays = l->builds = true, l->rebuilds |= l->traces;
-  }
-  real<&L4::BuildRaytracingAccelerationStructure>(self, d, n, w);
+  builds(self, [&] { real<&L4::BuildRaytracingAccelerationStructure>(self, d, n, w); });
+}
+void WINAPI copy_built(L4* self, UINT64 to, UINT64 from, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE m) {
+  builds(self, [&] { real<&L4::CopyRaytracingAccelerationStructure>(self, to, from, m); });
 }
 std::mutex g_submitting;
 camera::Main g_camera;
@@ -1278,7 +1293,7 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
   if (rays) rays_traced();
   const bool twice = g_set.stereo && g_set.submit && !once && (g_set.fault == Settings::rays || !rays_kept_out());
   if (twice && rays && !g_set.tracing) EYES_NOTE("a list with ray tracing runs for the right eye");
-  if (twice && late) EYES_NOTE("something is built for rays behind rays of the same submission: the right eye's meet what the left one's didn't");
+  if (twice && late) EYES_NOTE("something is built for rays behind rays of the same submission: the right eye's may meet a newer structure than the left one's");
   if (g_set.submit && !once && !twice) {
     static std::atomic<unsigned> said{~0u};
     if (const unsigned f = g_frame; said.exchange(f) != f) ACO_LOG("eyes: frame %u: ray tracing begins: from here on only its own lists run", f);
@@ -1593,9 +1608,7 @@ void hook_list(L* list) {
     ON(L4, InitializeMetaCommand, [](List&, auto...) { EYES_NOTE("meta commands aren't repeated"); });
     ON(L4, ExecuteMetaCommand, [](List&, auto...) { EYES_NOTE("meta commands aren't repeated"); });
     aco::hook_vtable(p.Get(), slot_of<&L4::BuildRaytracingAccelerationStructure>(), reinterpret_cast<void*>(build));
-    ON(L4, CopyRaytracingAccelerationStructure, [](List& l, auto...) {
-      l.rays = true, rays_traced();  // the left eye's is enough
-    });
+    aco::hook_vtable(p.Get(), slot_of<&L4::CopyRaytracingAccelerationStructure>(), reinterpret_cast<void*>(copy_built));
     ON(L4, SetPipelineState1, [](List& l, ID3D12StateObject* s) {
       l.pipeline = nullptr, l.rays = true, rays_traced();
       EYES_NOTE("a state object's constants have no rules yet");

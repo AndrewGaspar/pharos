@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks the shared base for a second eye (docs/STEREO_PLAN.md, milestones 1 to 3) without a game: headless, under Wine
 # with Proton's vkd3d and DXVK. Every test has runs that must fail, made by switching one part of the base off.
-#   [EYES_BY=lab] GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames|hud|mod] [build dir]        PROTON=<Proton folder>  WINE=<wine>
+#   [EYES_BY=lab] GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames|hud|rays|mod] [build dir]        PROTON=<Proton folder>  WINE=<wine>
 # software is the default and has to pass first; a card then gets the runs that must succeed, and the kernel's log is read after
 # each of them (tools/lab/gpu-guard). A run that doesn't finish ends the test, and its folder stays.
 set -euo pipefail
@@ -14,7 +14,7 @@ if [[ -z ${EYES_TEST_INNER:-} ]]; then
   exit 0
 fi
 source "$(dirname "$0")/gpu-guard"; gpu_choose
-what=all; case ${1:-} in picture|load|frames|hud|mod) what=$1; shift;; esac
+what=all; case ${1:-} in picture|load|frames|hud|rays|mod) what=$1; shift;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
 dxc=$root/third_party/dxc-1.10.2611
 [[ -x $dxc/bin/dxc ]] || { echo "FAILED: no DirectX shader compiler: run scripts/fetch-dxc"; exit 1; }
@@ -178,6 +178,48 @@ hud() {
 states() {  # what the validation layer says of states and lifetimes
   local wrong; wrong=$(grep -aoE '^(UNASSIGNED[-A-Za-z0-9]*Layout|VUID[-A-Za-z0-9]*(oldLayout-01[0-9]+|vkDestroy[A-Za-z]*-[a-zA-Z]*-0[0-9]+|vkFreeMemory-memory-00677))' "$work/$1/validation.txt" | sort | uniq -c || true)
   [[ -z $wrong ]] || bad "$1: a texture isn't in the state the base says, or goes while it is used:" $wrong
+}
+# With ray tracing, `rays` runs these alone.
+rays() {
+  # A second pair for what the rays meet, and a block with each light's place and reach, from which a pass works out who lights where.
+  # What the rays meet is built in every 16th frame only, so a switch to 3D falls between two builds.
+  export EYES_LAMPS=2; lights="$(number cluster) clusters 5 16384 p0-1023 cluster"
+  rules=("$main" "$eye" "$lights")
+  run rays-plain none picture 200 0 eye
+  run rays-beside none picture 200 0.1 eye
+  run rays-still 'stereo=1 from_start=1 distance=0 lamplight=1 groups=main,own,clusters' picture 200 0 eye
+  [[ $(left rays-still) == "$(left rays-plain)" ]] && all_equal rays-still 190 || bad "what lights the rays' places changes something at distance 0"
+  run rays 'stereo=1 from_start=1 distance=0.1 lamplight=1 report=50 groups=main,own,clusters' picture 200 0 eye
+  same rays rays-beside 3 || bad "the lights of what the rays meet aren't where a camera beside the left one has them"
+  said rays 'the light of lamps, per frame: 9.0 lamps moved; since the last line 0 copies' || bad "the log doesn't say that both pairs of lamps were moved"
+  said rays 'behind rays of the same submission' && bad "a build before the rays is taken for one behind them"
+  run rays-switched-still 'stereo=1 after=33 distance=0 lamplight=1 groups=main,own,clusters' picture 200 0 eye
+  [[ $(left rays-switched-still) == "$(left rays-plain)" ]] && all_equal rays-switched-still 150 || bad "3D switched on between two builds: the rays of the eyes meet different things"
+  run rays-switched 'stereo=1 after=33 distance=0.1 lamplight=1 groups=main,own,clusters' picture 200 0 eye
+  same rays-switched rays-beside 5 || bad "3D switched on between two builds: the right eye isn't what a camera beside the left one sees"
+  # A build behind the rays, in their list (1) or in the submission's next one (2). The right eye's rays run after the whole of the left one's list: they
+  # must not meet a structure that is half built, and the log has to mention it. Our barriers are seen below our DLL (tools/probe/anvil12_eyes_below.h);
+  # Khronos's validation layer says the same with them and without.
+  local all before behind where rebuilt='stereo=1 from_start=1 distance=0 lamplight=1 groups=main,own,clusters'
+  builds() { read -r all before behind <<< "$(sed -n 's/^below: \([0-9]*\) builds, \([0-9]*\) with .* before, \([0-9]*\) with .*/\1 \2 \3/p' "$work/$1/output.txt")"; echo "  $1: ${all:-no} builds, a barrier before ${before:-?}, behind ${behind:-?}"; }
+  for where in 1 2; do
+    EYES_REBUILD=$where run rays-rebuilt-$where "$rebuilt" picture 200 0 eye
+    [[ $(left rays-rebuilt-$where) == "$(left rays-plain)" ]] && all_equal rays-rebuilt-$where 190 && said rays-rebuilt-$where 'behind rays of the same submission' || bad "a build behind the rays changes an eye, or nobody says so"
+    builds rays-rebuilt-$where; [[ ${all:-0} -ge 40 && $before == "$all" && $behind == "$all" ]] || bad "a build has no barriers of ours around it"
+  done
+  if [[ $GPU == software ]]; then
+    broken=1
+    for where in 1 2; do  # the program has a few such barriers of its own, but none around these builds
+      EYES_REBUILD=$where run rays-bare-$where "$rebuilt fault=bare" picture 200 0 eye
+      builds rays-bare-$where; [[ ${all:-0} -ge 40 && $((before * 2)) -lt $all && $((behind * 2)) -lt $all ]] || bad "nobody notices that the barriers around a build are missing"
+    done
+    run rays-no-lamps 'stereo=1 from_start=1 distance=0.1 groups=main,own,clusters' picture 200 0 eye
+    same rays-no-lamps rays-beside 3 && bad "nobody notices that both pairs of lamps stay the left eye's"
+    run rays-no-clusters 'stereo=1 from_start=1 distance=0.1 lamplight=1 groups=main,own' picture 200 0 eye
+    same rays-no-clusters rays-beside 3 && bad "nobody notices that the lights' reach stays the left eye's"
+    broken=
+  fi
+  unset EYES_LAMPS; rules=("$main" "$eye")
 }
 frames() {
   local on n; generated
@@ -450,7 +492,7 @@ P
 if [[ $what == mod ]]; then  # what these are compared with
   export EYES_DLSS=10; run dlss-plain none picture 200 0 eye; run dlss-beside none picture 200 0.1 eye; run dlss-beside-long none picture 260 0.1 eye
 fi
-if [[ $what == frames || $what == hud || $what == mod ]]; then
+if [[ $what == frames || $what == hud || $what == rays || $what == mod ]]; then
   $what; [[ $fail == 0 ]] || exit 1
   [[ -z $invalid ]] && echo PASSED || echo "NOT JUDGED, repeat when the processor is up to speed:$invalid"
   exit 0
@@ -642,31 +684,7 @@ if [[ $what != load ]]; then
     EYES_LAMPS=3 run lamps-odd 'stereo=1 from_start=1 distance=0.1 lamplight=1' picture 200 0 eye
     same lamps-odd lamps-odd-off 0 && said lamps-odd 'something that is no place' || bad "a record that holds no place isn't left alone"
   fi
-  # With ray tracing: a second pair for what the rays meet, and a block with each light's place and reach, from which a pass works out who lights where.
-  # What the rays meet is built in every 16th frame only, so a switch to 3D falls between two builds.
-  export EYES_LAMPS=2; lights="$(number cluster) clusters 5 16384 p0-1023 cluster"
-  rules=("$main" "$eye" "$lights")
-  run rays-plain none picture 200 0 eye
-  run rays-beside none picture 200 0.1 eye
-  run rays-still 'stereo=1 from_start=1 distance=0 lamplight=1 groups=main,own,clusters' picture 200 0 eye
-  [[ $(left rays-still) == "$(left rays-plain)" ]] && all_equal rays-still 190 || bad "what lights the rays' places changes something at distance 0"
-  run rays 'stereo=1 from_start=1 distance=0.1 lamplight=1 report=50 groups=main,own,clusters' picture 200 0 eye
-  same rays rays-beside 3 || bad "the lights of what the rays meet aren't where a camera beside the left one has them"
-  said rays 'the light of lamps, per frame: 9.0 lamps moved; since the last line 0 copies' || bad "the log doesn't say that both pairs of lamps were moved"
-  said rays 'behind rays of the same submission' && bad "a build before the rays is taken for one behind them"
-  run rays-switched-still 'stereo=1 after=33 distance=0 lamplight=1 groups=main,own,clusters' picture 200 0 eye
-  [[ $(left rays-switched-still) == "$(left rays-plain)" ]] && all_equal rays-switched-still 150 || bad "3D switched on between two builds: the rays of the eyes meet different things"
-  run rays-switched 'stereo=1 after=33 distance=0.1 lamplight=1 groups=main,own,clusters' picture 200 0 eye
-  same rays-switched rays-beside 5 || bad "3D switched on between two builds: the right eye isn't what a camera beside the left one sees"
-  if [[ $GPU == software ]]; then
-    broken=1
-    run rays-no-lamps 'stereo=1 from_start=1 distance=0.1 groups=main,own,clusters' picture 200 0 eye
-    same rays-no-lamps rays-beside 3 && bad "nobody notices that both pairs of lamps stay the left eye's"
-    run rays-no-clusters 'stereo=1 from_start=1 distance=0.1 lamplight=1 groups=main,own' picture 200 0 eye
-    same rays-no-clusters rays-beside 3 && bad "nobody notices that the lights' reach stays the left eye's"
-    broken=
-  fi
-  unset EYES_LAMPS; rules=("$main" "$eye")
+  rays
   # Particles that are born by the depth of the eye that simulates them, as Resynced's splashes: one simulation for both eyes. Two threads record two sets.
   export EYES_PARTICLES=1
   drops=("watch particles $(number drop_update) u5/space0,u1/space0" "watch particles $(number drop_birth) u5/space0,u1/space0")

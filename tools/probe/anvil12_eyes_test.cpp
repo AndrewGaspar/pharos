@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "anvil12_eyes_below.h"
 #include "anvil12_eyes_shown.h"
 #include "anvil12_scene.h"
 #include "dlss/ngx.h"
@@ -225,6 +226,7 @@ void make_chain() {
 }
 void start(bool many_tables) {  // many_tables: four with constants for each draw, as Resynced's materials have
   if (getenv("EYES_SHOWN")) shown::watch();
+  if (getenv("EYES_REBUILD")) below::watch();
   CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev)));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 o5{};
   D3D12_FEATURE_DATA_D3D12_OPTIONS7 o7{};
@@ -500,6 +502,7 @@ int picture(UINT frames, double stand, const char* file) {
   // EYES_LAMPS=1: lamps whose places and shadow matrices the CPU writes relative to the camera, and copies bring to the GPU, with the sizes and in the
   // order of Resynced's. 2: a second such pair, as with ray tracing, for the lights of what the rays meet, and the block of constants from which a pass works
   // out where they reach. 3: one record holds what is no place.
+  const int rebuilds = getenv("EYES_REBUILD") ? atoi(getenv("EYES_REBUILD")) : 0;
   const int lights = getenv("EYES_LAMPS") ? atoi(getenv("EYES_LAMPS")) : 0;
   constexpr UINT lamp_counts[2] = {5, 4}, lamp_size = 96, shadow_size = 744, pair_size = 4352, reaches_size = 16384, squares = 256 * 64;
   const int pairs = lights == 2 ? 2 : lights ? 1 : 0;
@@ -1146,6 +1149,15 @@ int picture(UINT frames, double stand, const char* file) {
     alias(l, image[0].Get(), image[1].Get());
     l->DiscardResource(image[1].Get(), nullptr);
     dispatch(l, pairs == 2 ? hits.Get() : pattern.Get(), pairs == 2 ? hits_table : pattern_table, 8, 5);
+    // EYES_REBUILD=1: the same is built once more behind the rays, in the same list, and the barrier comes after that. 2: in the submission's next list.
+    const auto build_again = [&] {
+      change(l, instances.Get(), to, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      l->BuildRaytracingAccelerationStructure(&top, 0, nullptr);
+      done_writing(l, world.Get());
+      change(l, instances.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, to);
+    };
+    const int again = traces && frame >= 20 && frame % 5 == 0 ? rebuilds : 0;
+    if (again == 1) build_again();
     put(image[1].Get(), show_table2, 200);
     if (more) {
       dispatch(l, precompute.Get(), precompute_table, 1, 1);
@@ -1333,6 +1345,7 @@ int picture(UINT frames, double stand, const char* file) {
 
     // 4: both eyes' pictures to the CPU.
     l = out.open(slot);
+    if (again == 2) build_again();
     for (UINT eye = 0; eye < (right ? 2u : 1u); ++eye) {
       D3D12_TEXTURE_COPY_LOCATION t{back[slot].Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT}, f{eye ? right : colour.Get()};
       t.PlacedFootprint = {UINT64(eye) * pitch * H, {DXGI_FORMAT_R8G8B8A8_UNORM, W, H, 1, pitch}};
@@ -1476,6 +1489,7 @@ int picture(UINT frames, double stand, const char* file) {
   if (resizes) printf("resized %u times, %u pictures held for it. ", resized, kept_pictures);
   if (news) printf("%zu new buffers. ", fresh.size());
   fclose(saved);
+  if (rebuilds) below::report();
   printf("left %016llx, %u frames, thing behind the wall seen in %u of them, at most %u pixels counted for the flare\n", hash, frames, flares, most);
   if (late) printf("the other queue was still busy %u times when the first was done\n", waited);
   if (compared) printf("eyes equal in %u of %u frames, at most %u pixels differ\n", same, compared, worst);
