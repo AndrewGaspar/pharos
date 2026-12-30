@@ -902,6 +902,8 @@ Up to dev.7 our records of the game's objects were found by address, also after 
 
 DLSS's parameters can still name a texture that the game has released. Such names are only looked up now, never touched (`twin_if_known`).
 
+**Also in dev.8, for an older hole:** a resource that ended while 3D was being switched on was marked as gone only after the switch. Until then the switch could make a view of a texture whose image was already destroyed, which might crash the driver. It's now marked before the wait. This comes from reading our code and vkd3d-proton's. No run has shown it, and no test covers the moved line, because it depends on timing. A very short moment remains between the end of the image and our mark.
+
 ### Lantern light
 
 *Live, r19:* the group `lamps` moves about five matrices a frame, all accepted, and does no harm at 0.065 m. **Whether it cures the dark patches is open:** no near lantern was in view.
