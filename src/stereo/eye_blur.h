@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 
@@ -58,6 +60,25 @@ inline const Pass* find(uint64_t hash) {
   for (const Pass& p : passes)
     if (p.hash == hash) return &p;
   return nullptr;
+}
+
+// Whether a picture has half the pixels in a row that the view's shape (width / height) asks for. The glow goes down to a few
+// pixels, and there both sides are rounded: a pixel each is let through, too.
+inline bool half_as_wide(uint32_t w, uint32_t h, float aspect) {
+  if (w < 1 || h < 2) return false;
+  const float half = h * aspect / 2;
+  return std::fabs(w - half) <= std::max(0.06f * half, 1 + aspect / 2);
+}
+
+// The engine shares its buffers between shaders. Steps are a few pixels of the picture; a camera, a colour or a position isn't.
+inline bool plausible(const Pass& p, const uint8_t* block, uint32_t bytes, uint32_t w, uint32_t h) {
+  if (bytes < p.offset + p.count * 16) return false;
+  for (uint32_t i = 0; i < p.count; ++i) {
+    float v[2];
+    memcpy(v, block + p.offset + i * 16, sizeof(v));
+    if (!(std::fabs(v[0]) * w <= 64 && std::fabs(v[1]) * h <= 64)) return false;  // not a number: false, too
+  }
+  return true;
 }
 
 // Halves x of every step of a block. Read without a filter, half of an odd number of pixels lies on the edge between two:

@@ -1128,7 +1128,9 @@ Dialogue, cutscenes and photo mode haven't been looked at. `eye_size=window` has
 **The cure for both** (`src/stereo/eye_blur.h`; built on 30 December 2026, **not run in the game yet**): while the scene is drawn half as wide, the sideways part of these steps is halved at the draw; the
 upright part stays, so a slanted step keeps its place on the monitor. A shader is known by its hash, and its block's name, size, place and the field's offset must be the ones in the table; the blurred
 picture must have half the window's shape. Otherwise the draw is left alone, as with `window`, `half` and a flat picture. The glow's filters read the nearest pixel: half of an odd step lies on the edge
-between two, so they get a little less than half and the glow stays in the middle. `[stereo] round_blur=0` switches it off, for comparisons.
+between two, so they get a little less than half and the glow stays in the middle. A picture counts as half as wide within 6 % or one
+pixel on each side, whichever is more (the glow goes down to a few pixels), and a block whose steps are longer than 64 pixels isn't the
+pass's own and is left alone. `[stereo] round_blur=0` switches it off, for comparisons.
 
 `tools/lab/eye-blur-test ShaderDataDX11.bin` runs the game's own shaders on a spot of light, no game (llvmpipe, 30 December 2026; the constants are the usual ones, assumed, not the engine's): light spread
 sideways x upwards in pixels of the monitor, full width / half / half with the cure: depth of field, radius 20: 18.8x18.8 / 36.7x18.8 / 18.8x18.8; 15 glow steps of two pixels: 10.9x10.9 / 20.2x10.9 / 10.8x10.9.

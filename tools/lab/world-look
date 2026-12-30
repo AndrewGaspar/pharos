@@ -14,7 +14,7 @@ main cameras' and the effect cameras' own copies were stale, light blocks left a
   eyes       only when named, with head.mode=off: stereo.eye_size window, width and window again at the save, in the inventory and at the torches
              of the buried hall, a picture of each: is a glow as round, a figure as slim, a beam in the same place (docs/STEREO.md)
   blurs      only when named, with head.mode=off: the same places with window, width as the game blurs it (stereo.round_blur=0), width and window
-             again, three pictures of each, and in the report what the engine gives each blur (docs/STEREO.md)
+             again, three pictures of each, and in the report what the engine gives each blur (docs/STEREO.md); then 2D and back
   flat       the head window off and npc_units=1, as in the person's profile without tracking: a minute of standing, turning and walking at the save
 There is no verb for the time of day; the report has a picture of each step, so it shows which light was seen. --save changes the save.
 A counter that isn't 0 ends the launch after its step (exit 6). Rules as in tools/lab/hang-runs: a new Xid or no Present for 30 s is a hang (exit 5, and
@@ -88,6 +88,8 @@ def report(d):
         text += [f"- {s['name']}, log, {n} times: {l[:260]}" for n, l in list(kinds.values())[:12]]
     log = (d / "pharos.log").read_text(errors="replace") if (d / "pharos.log").exists() else ""
     text += ["- !! anywhere in the launch: " + l[:260] for l in log.splitlines() if re.search("it would loop|left alone", l)]
+    sizes = re.findall(r"stereo: shadowing (\d+)-byte", log)
+    text += [f"- {'!! ' if len(sizes) >= 8 else ''}constant buffers followed for the effects, 8 sizes at most: {', '.join(sizes) or 'none'}"]
     text += ["- " + l[24:900] for l in log.splitlines() if re.search(r"stereo: blur \w+ \w+\.", l)]
     (d / "report.txt").write_text("\n".join(text) + "\n"); print("\n".join(text), f"\n{d}/report.txt")
 if a.report: sys.exit(report(a.report))
@@ -316,7 +318,11 @@ class Launch:
     def market(self): self.step("teleport", lambda: self.go("alexandria-port")); self.around("market")
     def hall(self):
         self.step("teleport far", lambda: self.go("siwa-buried-hall")); self.look("hall", 12); self.around("hall-turn", -5); self.held("hall-walk", 4)
-    def blurs(self): self.eyes((("window", 1), ("width", 0), ("width", 1), ("window", 1)), 3)
+    def blurs(self):
+        self.eyes((("window", 1), ("width", 0), ("width", 1), ("window", 1)), 3)
+        self.do("set", I, "pharos:[stereo]eye_size=width", "--wait"); self.pause(6); self.look("before 2D")
+        self.do("set", I, "pharos:[stereo]mode=off", "--wait"); self.pause(4); self.look("2D")
+        self.do("set", I, "pharos:[stereo]mode=sbs", "--wait"); self.pause(6); self.look("after 2D")
     def eyes(self, ways=(("window", 1), ("width", 1), ("window", 1)), pictures=1):
         def sizes(place):
             for i, (size, cure) in enumerate(ways):

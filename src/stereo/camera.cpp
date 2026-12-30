@@ -1759,9 +1759,17 @@ void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage st, ID3D11DeviceChild* 
       if (const eye_blur::Pass* blur = bd.sl->blur) {
         seen[i] = true;
         // Only a picture with half the pixels in a row: the view keeps the window's shape.
-        const float shape = bd.blurred.h && mv.m11 ? float(bd.blurred.w) / bd.blurred.h * std::fabs(mv.m00 / mv.m11) : 1;
-        if (blur->watch || !config().stereo_round_blur || stereo_eye_size() != EyeSize::width || std::fabs(shape * 2 - 1) > 0.06f ||
-            !eye_blur::halve(*blur, lb[i].data(), bytes) || !eye_blur::halve(*blur, rb[i].data(), bytes))
+        if (blur->watch || !config().stereo_round_blur || stereo_eye_size() != EyeSize::width || !mv.m00 ||
+            !eye_blur::half_as_wide(bd.blurred.w, bd.blurred.h, std::fabs(mv.m11 / mv.m00)))
+          continue;
+        if (!eye_blur::plausible(*blur, lb[i].data(), bytes, bd.blurred.w, bd.blurred.h)) {
+          static std::atomic<int> logged{0};
+          if (logged.fetch_add(1) < 10)
+            ACO_LOG("stereo: blur %016llx, %ux%u: steps of more than 64 pixels, not its block, left alone", static_cast<unsigned long long>(fs.hash),
+                    bd.blurred.w, bd.blurred.h);
+          continue;
+        }
+        if (!eye_blur::halve(*blur, lb[i].data(), bytes) || !eye_blur::halve(*blur, rb[i].data(), bytes))
           continue;
       }
       const bool lighting = bd.sl->group == kGrRigLighting;

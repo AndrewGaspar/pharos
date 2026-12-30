@@ -109,6 +109,7 @@ Picture draw(const Pass& pass, UINT w, bool cure, const std::vector<std::pair<UI
   auto block = pass.block;
   const eye_blur::Pass* known = eye_blur::find(pass.hash);
   if (!known || known->size != block.size() * 4) printf("FAILED: not in the table, or another size\n"), exit(1);
+  if (!eye_blur::plausible(*known, reinterpret_cast<const uint8_t*>(block.data()), UINT(block.size() * 4), w, H)) printf("FAILED: its steps are called too long\n"), exit(1);
   if (cure && !eye_blur::halve(*known, reinterpret_cast<uint8_t*>(block.data()), UINT(block.size() * 4))) printf("FAILED: not halved\n"), exit(1);
   const D3D11_BUFFER_DESC bd{UINT(block.size() * 4), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
   const D3D11_SUBRESOURCE_DATA s{block.data(), 0, 0};
@@ -215,6 +216,22 @@ int main(int argc, char** argv) {
     CHECK(dev->CreateSamplerState(&sd, &s));
     ctx->PSSetSamplers(slot, 1, s.GetAddressOf());
   }
+
+  printf("which pictures, which blocks\n");
+  bool half = true, full = true;
+  for (auto [w, h] : {std::pair{3840u, 2160u}, {2560u, 1440u}, {5120u, 1440u}, {3440u, 1440u}, {1920u, 1200u}})
+    for (UINT by = 1; h / by >= 3; by *= 2)  // rounded up and down
+      for (UINT up : {0u, 1u}) {
+        auto part = [&](UINT n, UINT d) { return (n + up * (d - 1)) / d; };
+        half &= eye_blur::half_as_wide(part(w / 2, by), part(h, by), float(w) / h);
+        full &= !eye_blur::half_as_wide(part(w, by), part(h, by), float(w) / h);
+      }
+  expect(half, "each level of half the width is known as such, down to 3 rows");
+  expect(full, "none of the full width is");
+  expect(!eye_blur::half_as_wide(0, 0, 1.78f) && !eye_blur::half_as_wide(1024, 1024, 1.78f), "nor no picture, nor a square one");
+  float wrong[120]{};
+  auto fits = [&](float v) { return wrong[4] = v, eye_blur::plausible(*eye_blur::find(eye_blur::passes[7].hash), reinterpret_cast<const uint8_t*>(wrong), sizeof(wrong), 1920, 2160); };
+  expect(fits(14.f / 1920) && !fits(1) && !fits(-3000) && !fits(NAN) && !fits(INFINITY), "a step of 14 pixels fits; 1, -3000, not a number and infinity don't");
 
   constexpr auto& p = eye_blur::passes;  // depth of field 0..5: two of each step; glow 6..8
   for (float radius : {6.f, 20.f})
