@@ -18,10 +18,10 @@ namespace aco {
 namespace {
 using Microsoft::WRL::ComPtr;
 // Odyssey's (CHAIN) all follow a leader if one is bound; its Logo, RichLogo and TwoColorsLogo also lead.
-enum Layout { Sprite, Plain, Rich, Level, Logo, PlainLogo, Icon, PlainIcon, Text, TwoColors, RichLogo, TwoColorsLogo, LayoutCount };
+enum Layout { Sprite, Plain, Rich, Level, Logo, PlainLogo, Icon, PlainIcon, Text, TwoColors, RichLogo, TwoColorsLogo, Word, LayoutCount };
 ComPtr<ID3D11GeometryShader> shaders[LayoutCount];
-ComPtr<ID3D11Buffer> anchors, icon_anchors, empty_anchors;
-ComPtr<ID3D11ShaderResourceView> anchor_view, icon_anchor_view;
+ComPtr<ID3D11Buffer> anchors, icon_anchors, empty_anchors, word;  // word: a box for each triangle of the text about to be drawn
+ComPtr<ID3D11ShaderResourceView> anchor_view, icon_anchor_view, word_view;
 // Sample while the HUD actually has scene depth bound. The game's scratch image can
 // be reused before Present. The other eye reads only the sight eye's copy.
 ComPtr<ID3D11Texture2D> aim_pixel, aim_reference;
@@ -37,7 +37,11 @@ constexpr UINT kAnchorCount = 1536;  // six vertices per icon
 const char source[] = R"(
 cbuffer Targets : register(b12) { uint numTargets; float4 targets[192]; float4 drawn[192]; }
 cbuffer Camera : register(b13) { float4 zRow; float4 wRow; float4 scale; float4 lens; float4 part; float4 move; }
+#ifdef TEXT
+Buffer<float4> Word : register(t124);
+#else
 Texture2D<float> AimDepth : register(t124);
+#endif
 Texture2D<float4> History : register(t125);
 Buffer<float4> Anchors : register(t126);
 Texture2D<float> Depth : register(t127);
@@ -149,6 +153,26 @@ float2 textOrigin(Vertex vs[3], float2 a, float2 b, float2 c, float2 centre) {
   return centre;
 }
 #endif
+#ifdef WORD
+// Where each letter stands, in the game's own view. One text is drawn twice: first this, then the text itself, whose
+// letters all look at the whole word (TEXT below).
+struct Box { float4 box : TEXCOORD6; };
+[maxvertexcount(1)]
+void main(triangle Vertex vs[3], inout PointStream<Box> outStream) {
+  float2 at[3];
+  [unroll] for (uint i=0;i<3;i++) {
+    float k = 1/vs[i].p.w;
+    at[i] = vs[i].p.xy*k;
+    at[i].x -= scale.x*(scale.z-k);
+#ifdef HEAD
+    if (part.w == 1) at[i] = gameView(at[i],k);
+#endif
+  }
+  Box b;
+  b.box = float4(min(at[0],min(at[1],at[2])),max(at[0],max(at[1],at[2])));
+  if (all(b.box.zw > b.box.xy)) outStream.Append(b);
+}
+#else
 [maxvertexcount(3)]
 void main(triangle Vertex vs[3],
 #if defined(CHAIN) && defined(LOGO)
@@ -200,6 +224,24 @@ void main(triangle Vertex vs[3],
 #else
   const bool windowed = false;
 #endif
+  float2 seek = mono;  // where the marker's icon is
+#ifdef TEXT
+  // All letters decide as one, by the box around the whole word. The game may draw a marker's distance before its icon
+  // (a quest's; not seen in a dump) or after it (one set on the map: 0.058 above the text at 2.27 m from the game's camera, dumps
+  // of 28 December), so a text without an icon looks for the target its icon would find.
+  uint letters;
+  Word.GetDimensions(letters);
+  float4 box = float4(1e9,1e9,-1e9,-1e9);
+  [loop] for (uint l=0; l<letters; ++l) {
+    float4 letter = Word[l];
+    if (all(letter == 0)) break;
+    box = float4(min(box.xy,letter.xy),max(box.zw,letter.zw));
+  }
+  mono = (box.xy+box.zw)*0.5;
+  const float away = part.w == 1 ? nativeInvZ/max(1-move.z*nativeInvZ,0.02) : nativeInvZ;
+  const float size = max(1,2.3*away);  // nearer than that on the icon plane the marker grows
+  seek = mono+float2(0,0.132*away);
+#endif
   float targetInvZ=0, bestError=1e20;
   bool otherSightEye = scale.w == 3;
   bool reticle = scale.w >= 2 && scale.w < 4;
@@ -222,7 +264,7 @@ void main(triangle Vertex vs[3],
   // Odyssey's compass, its top-left tour panel and the bottom control hints stay on the HUD plane.
   bool fixedHud = hud && ((abs(mono.x) < 0.36 && mono.y > 0.76 && mono.y < 1.0) || mono.y < -0.86 ||
                           (mono.x < -0.6 && mono.y > 0.78));
-  float2 ray = mono;
+  float2 ray = seek;
   [loop] for (uint h=0; h<numTargets && hud && !fixedHud; ++h) {
     float4 target=targets[h];
     float2 diff=mono-target.xy;
@@ -251,7 +293,7 @@ void main(triangle Vertex vs[3],
   [loop] for (uint t=0; t<numTargets && !reticle && !hud && !sighting; ++t) {
 #endif
     float4 target=targets[t];
-    float2 diff=mono-target.xy;
+    float2 diff=seek-target.xy;
     diff.y -= clamp(diff.y,min(0,target.w),max(0,target.w));
     float error=dot(diff,diff);
     if (error<bestError && error<0.045*0.045) {
@@ -264,7 +306,7 @@ void main(triangle Vertex vs[3],
 #ifdef HEAD
   if (windowed) {
     ray += shift;
-#ifndef RICH
+#if !defined(RICH) && !defined(TEXT)
     if (!found) {
       // The crosshair and its spread marks share the game's centre ray.
       bool centred = sighting && all(abs(mono) < 0.12);
@@ -284,12 +326,15 @@ void main(triangle Vertex vs[3],
     // Both eyes aim along one ray. The selected Predator eye supplies its native
     // centre pixel, including when the rim of the bow crosses the other eye's view.
     float d;
+#ifndef TEXT
     if (otherSightEye) {
       uint aw, ah;
       AimDepth.GetDimensions(aw,ah);
       if (!aw && all(abs(mono) < 0.12)) return;
       d = AimDepth.Load(int3(0,0,0));
-    } else {
+    } else
+#endif
+    {
       d = all(tiles>0) ? History.Load(int3((sceneSize/2)/4,0)).z : Depth.Load(int3(sceneSize/2,0));
     }
     float4 clip = float4(0,0,d,1);
@@ -308,9 +353,12 @@ void main(triangle Vertex vs[3],
     }
   }
   float invZ = sighting ? targetInvZ : otherSightEye ? surface : surface > targetInvZ ? surface*1.005 : targetInvZ;
+#ifdef TEXT
+  if (!found) invZ = scale.z;  // no sure depth: on the glass, where the game drew it
+#endif
 #if defined(ICON) || defined(TEXT)
   // An icon, bar or key plate that belongs to the enemy's badge drawn before it takes the badge's
-  // depth, and text takes that of the icon beside or right above it: one depth for all its letters.
+  // depth, and text takes that of the icon drawn before it, if that is on its left or right above it.
   uint anchorCount;
   Anchors.GetDimensions(anchorCount);
   float nearest = 1e20;
@@ -319,7 +367,9 @@ void main(triangle Vertex vs[3],
     if (anchor.w <= 0) break;
     float2 apart = mono-anchor.xy;
 #ifdef TEXT
-    bool beside = (apart.x > -0.02 && abs(apart.y) < 0.03) || (abs(apart.x) < 0.07 && apart.y < 0 && apart.y > -0.1);
+    float gap = box.x-anchor.x;
+    bool beside = (gap > -0.02 && gap < 0.1*size && abs(apart.y) < 0.03*size) ||
+                  (abs(apart.x) < 0.07*size && apart.y < 0 && apart.y > -0.1*size);
 #else
     bool beside = abs(apart.x) < 0.07 && abs(apart.y) < 0.1;
 #endif
@@ -426,6 +476,7 @@ void main(triangle Vertex vs[3],
 #endif
   }
 }
+#endif
 )";
 
 D3D11_TEXTURE2D_DESC texture_at(ID3D11DeviceContext* ctx, UINT slot) {
@@ -474,9 +525,10 @@ void markers_init(ID3D11Device* dev) {
                            "#define TEXT\n",
                            "#define TWO_COLORS\n",
                            "#define LOGO\n#define RICH\n",
-                           "#define LOGO\n#define TWO_COLORS\n"};
+                           "#define LOGO\n#define TWO_COLORS\n",
+                           "#define WORD\n"};
   for (int i = 0; i < LayoutCount; ++i) {
-    if (title::origins ? i >= TwoColors : i == Icon || i == PlainIcon || i == Text || i == Level) continue;
+    if (title::origins ? i >= TwoColors && i != Word : i == Icon || i == PlainIcon || i == Text || i == Level || i == Word) continue;
     std::string hlsl = std::string(title::origins ? "#define HEAD\n" : "#define CHAIN\n") + defines[i] + source;
     ComPtr<ID3DBlob> code;
     code.Attach(kernels::compile_code(hlsl.data(), hlsl.size(), "pharos_marker.hlsl", "gs_5_0"));
@@ -486,6 +538,11 @@ void markers_init(ID3D11Device* dev) {
       const UINT stride = 16;
       dev->CreateGeometryShaderWithStreamOutput(code->GetBufferPointer(), code->GetBufferSize(), &entry, 1, &stride, 1,
                                                 0, nullptr, &shaders[i]);
+    } else if (i == Word) {
+      const D3D11_SO_DECLARATION_ENTRY entry{0, "TEXCOORD", 6, 0, 4, 0};
+      const UINT stride = 16;
+      dev->CreateGeometryShaderWithStreamOutput(code->GetBufferPointer(), code->GetBufferSize(), &entry, 1, &stride, 1,
+                                                D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &shaders[i]);
     } else {
       dev->CreateGeometryShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shaders[i]);
     }
@@ -501,6 +558,8 @@ void markers_init(ID3D11Device* dev) {
     dev->CreateShaderResourceView(anchors.Get(), &view, &anchor_view);
     if (SUCCEEDED(dev->CreateBuffer(&d, nullptr, &icon_anchors)))
       dev->CreateShaderResourceView(icon_anchors.Get(), &view, &icon_anchor_view);
+    if (title::origins && SUCCEEDED(dev->CreateBuffer(&d, nullptr, &word)))
+      dev->CreateShaderResourceView(word.Get(), &view, &word_view);
     const float zeros[kAnchorCount * 4]{};
     D3D11_SUBRESOURCE_DATA data{zeros, 0, 0};
     d.BindFlags = 0;
@@ -644,7 +703,7 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
   const bool logo = marker_leads_text(badge, label_background, mask) && shaders[plain ? PlainLogo : Logo] && can_record;
   MarkerGroup::Step group{};
   MarkerRole role = MarkerRole::Ordinary;
-  const bool leads = title::origins && can_record && icon_anchor_view && shaders[Icon] && shaders[PlainIcon] && shaders[Text];
+  const bool leads = title::origins && can_record && icon_anchor_view && shaders[Icon] && shaders[PlainIcon] && shaders[Text] && shaders[Word] && word_view;
   if (leads && !hud_art)
     role = plain || sprite ? MarkerRole::Icon : MarkerRole::Text;
   if (bracket) role = MarkerRole::Bracket;
@@ -699,8 +758,14 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
     ctx->CopyResource(records.Get(), empty_anchors.Get());
     UINT start = 0;
     ctx->SOSetTargets(1, records.GetAddressOf(), &start);
-  } else if (title::origins && group.read == MarkerGroup::Anchor::Icon) {
-    layout = Text;
+  }
+  const bool text = title::origins && role == MarkerRole::Text;
+  if (text) {
+    // This draw only measures the word; the second one, after markers_measured, shows it.
+    UINT start = 0;
+    ctx->CopyResource(word.Get(), empty_anchors.Get());
+    ctx->SOSetTargets(1, word.GetAddressOf(), &start);
+    layout = Word;
   }
   if (title::origins && rich && probe_requested.exchange(false)) ctx->CopyResource(probe_buffer.Get(), anchors.Get());
   auto history = marker_history_sample(depth.Get());
@@ -710,7 +775,14 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
   ID3D11ShaderResourceView* views[] = {target, history.Get(), led, depth.Get()};
   ctx->GSSetShader(shaders[layout].Get(), nullptr, 0);
   ctx->GSSetShaderResources(kFirstMarkerSrv, kMarkerSrvs, views + (kFirstMarkerSrv - 124));
-  return group.record != MarkerGroup::Anchor::None ? MarkerDraw::RecordLogo : MarkerDraw::Shift;
+  return text ? MarkerDraw::Measure : group.record != MarkerGroup::Anchor::None ? MarkerDraw::RecordLogo : MarkerDraw::Shift;
+}
+
+MarkerDraw markers_measured(ID3D11DeviceContext* ctx) {
+  ctx->SOSetTargets(0, nullptr, nullptr);
+  ctx->GSSetShader(shaders[Text].Get(), nullptr, 0);
+  ctx->GSSetShaderResources(kFirstMarkerSrv, 1, word_view.GetAddressOf());
+  return MarkerDraw::Shift;
 }
 
 void markers_note_aim_draw(int eye) {

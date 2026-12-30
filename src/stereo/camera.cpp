@@ -1365,6 +1365,9 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
       } else {
         MainView& mv = cs->main;
         mv.valid = true;
+        // The flat HUD: a camera of its own at the origin, with everything on a plane 2.5 m ahead (Origins). It lies on
+        // the glass: moved like the scene it stood in front of it, by a distance that follows the viewer's head.
+        const bool flat_hud = title::origins && !src[kEyePos].x && !src[kEyePos].y && !src[kEyePos].z;
         memcpy(mv.vp, src + kViewProj, sizeof(mv.vp));
         memcpy(mv.vpp, src + kViewProjPrev, sizeof(mv.vpp));
         float m00 = src[kProj].x;
@@ -1382,7 +1385,7 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
             auto& marker = cs->marker[e];
             marker.z = cs->marker_screen ? g_scene_z : src[kClipToView + 2];
             marker.w = cs->marker_screen ? g_scene_w : src[kClipToView + 3];
-            marker.scale = {m00 * offset(e, m00), scene_m00 * offset(e, scene_m00),
+            marker.scale = {flat_hud ? 0 : m00 * offset(e, m00), scene_m00 * offset(e, scene_m00),
                             geometry.convergence > 0 ? 1.0f / geometry.convergence : 0.0f, cs->marker_screen ? 0.0f : 1.0f};
           }
         }
@@ -1399,8 +1402,11 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
         note_main(src, mv);
         memcpy(l, src, size);
         memcpy(r, src, size);
-        transform_pass(l, mv.eye[0], offset(0, m00));
-        transform_pass(r, mv.eye[1], offset(1, m00));
+        if (flat_hud) mv.eye[0] = mv.eye[1] = {};
+        else {
+          transform_pass(l, mv.eye[0], offset(0, m00));
+          transform_pass(r, mv.eye[1], offset(1, m00));
+        }
         st_pass_main.fetch_add(1, std::memory_order_relaxed);
       }
     } else {
