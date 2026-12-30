@@ -84,7 +84,42 @@ inline const Flat* place_fault(const GameWindow& g, int width, int height, const
   return nullptr;
 }
 
-// The same for a real window, with what was compared in the log.
+// Whether a fullscreen game is laid out for one monitor and shown on another, beyond doubt: both sides know which from
+// the left, of equally many, and the compositor has the window over the whole of its monitor. A window that doesn't
+// cover Wine's monitor is one somebody placed, and a picture that fills the shown monitor is right as it is.
+inline bool laid_out_elsewhere(const GameWindow& g, int width, int height, const Shown& at) {
+  const auto near = [](int a, int b) { return a - b <= 4 && b - a <= 4; };
+  if (!g.covers || g.place < 0 || at.place < 0 || g.places != at.places || g.place == at.place) return false;
+  if (at.surface_x || at.surface_y || !at.width || !near(at.surface_w, at.width) || !near(at.surface_h, at.height)) return false;
+  return width != at.width || height != at.height;
+}
+
+// When the window is moved to the monitor it's shown on. The game looks for its monitor again by itself a few times
+// while it starts, so only once it has been wrong for a while; twice in a run, since a move that doesn't help twice won't.
+class MoveToShown {
+ public:
+  static constexpr double kLasts = 1.5, kAgain = 5;  // seconds
+  static constexpr int kTries = 2;
+
+  bool step(bool wrong, double now) {
+    if (!wrong) since_ = -1;
+    else if (since_ < 0) since_ = now;
+    if (!wrong || tries_ == kTries || now - since_ < (tries_ ? kAgain : kLasts)) return false;
+    since_ = now;
+    ++tries_;
+    return true;
+  }
+  int tries() const { return tries_; }
+
+ private:
+  double since_ = -1;
+  int tries_ = 0;
+};
+
+// Every frame; `now` in seconds. Moves this process's fullscreen window to the monitor it's shown on, by the above.
+void move_to_shown(HWND__* hwnd, unsigned width, unsigned height, double now);
+
+// place_fault() for a real window, with what was compared in the log.
 const Flat* window_fault(HWND__* hwnd, unsigned width, unsigned height, const Shown& at);
 
 }  // namespace aco

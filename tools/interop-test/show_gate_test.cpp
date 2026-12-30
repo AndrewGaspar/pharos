@@ -179,6 +179,26 @@ int main() {
     check("the person's own mono over a 3D launch", read({{"QUIVER_DISPLAY_MODE", "3d"}, {"QUIVER_DISPLAY_STEREO", "mono"}}).auto_stereo() == 0);
     check("a mode alone", read({{"QUIVER_DISPLAY_MODE", "2d"}}).auto_stereo() == 0 && read({{"QUIVER_DISPLAY_MODE", "3d"}}).auto_stereo() == 1);
   }
+  {
+    Shown at;
+    at.place = 1, at.places = 2, at.width = 3840, at.height = 2160, at.surface_w = 3840, at.surface_h = 2160;
+    const GameWindow wide{5120, 1440, 0, 2, 1920, 1080, 1920, 1080, true};
+    const auto with = [&](auto&& f) { GameWindow g = wide; Shown a = at; f(g, a); return laid_out_elsewhere(g, 1920, 1080, a); };
+    check("move: the report of 30 December", laid_out_elsewhere(wide, 1920, 1080, at));
+    check("move: not on the right monitor", !with([](auto& g, auto&) { g.place = 1; }));
+    check("move: not a window", !with([](auto& g, auto&) { g.covers = false; }));
+    check("move: not one that is a part of the shown monitor", !with([](auto&, auto& a) { a.surface_w = 1920; }) && !with([](auto&, auto& a) { a.surface_x = 40; }));
+    check("move: not without an answer, or with another number of monitors", !with([](auto&, auto& a) { a.place = -1; }) && !with([](auto& g, auto&) { g.place = -1; }) && !with([](auto& g, auto&) { g.places = 3; }));
+    check("move: not a picture that fills it", !laid_out_elsewhere(wide, 3840, 2160, at));
+    MoveToShown m;
+    std::string at_s;
+    for (int i = 0; i < 200; ++i) if (m.step(i >= 10, i / 10.)) at_s += std::to_string(i) + " ";
+    check("move: after 1.5 s, again after 5 s, then never", at_s == "25 75 ");
+    MoveToShown n;
+    bool any = false;
+    for (int i = 0; i < 200; ++i) any |= n.step(i % 14 != 0, i / 10.);
+    check("move: not for a second at a time", !any);
+  }
   puts(failed ? "FAILED" : "all passed");
   return failed != 0;
 }

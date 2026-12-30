@@ -172,6 +172,7 @@ struct Config {
   std::string display_window_mode = "borderless";
   // [display] cinematic_bars: game | fill (a window that isn't 16:9: the game's bars around a cinematic's
   // 16:9 shot are removed and the scene it renders under them shows; world/cinefill.h)
+  bool display_move_to_shown = true;  // [display] move_to_shown: a fullscreen game follows its window to the monitor it is shown on (core/shown_display.h)
   std::string display_cinematic_bars = "game";
   // [display] ui_area: game (ACOdyssey.ini's own WideAspectStretchedHUDMode) | full (the HUD to the
   // window's edges) | 16:9 (the HUD in the centred 16:9 box of a wider window); written into the game's
