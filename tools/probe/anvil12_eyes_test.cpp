@@ -1387,11 +1387,12 @@ int picture(UINT frames, double stand, const char* file) {
       auto* moves = generated ? motion.Get() : image[1].Get();
       change(l, colour.Get(), target, read), change(l, moves, uav, read);
       if (generated) {
-        // EYES_NEAR=1.08,0.2: something that many metres away, over that part of the picture's width. It is in the depth alone.
+        // EYES_NEAR=1.08,0.2: something that many metres away, over that part of the picture's width, and nothing else. It is in the depth alone: this scene's own is made up.
         if (static const char* s = getenv("EYES_NEAR"); s) {
           double metres = 1, wide = 1;
           sscanf(s, "%lf,%lf", &metres, &wide);
           const D3D12_RECT r{100, 0, 100 + LONG(W * wide), LONG(H)};
+          l->ClearDepthStencilView(place(dsvs.Get(), 0), D3D12_CLEAR_FLAG_DEPTH, 0, 0, 0, nullptr);
           l->ClearDepthStencilView(place(dsvs.Get(), 0), D3D12_CLEAR_FLAG_DEPTH, float(.1 / metres - 1.55e-6), 0, 1, &r);
         }
         change(l, depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, read);

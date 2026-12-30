@@ -24,7 +24,7 @@ constexpr double least = .05;             // a smaller change isn't worth a new 
 constexpr double part = .05;              // so much of the picture has to be nearer than the nearest thing that counts
 constexpr UINT across = 60, down = 18, samples = across * down;
 constexpr UINT slots = 64;                // the game never has as many frames on their way, so none is written or read twice at a time
-constexpr float never = -1;               // no depth that a picture has
+constexpr double far_away = 1e6;           // metres
 
 constexpr char look_code[] = R"(
 Texture2D<float4> depth : register(t0);
@@ -90,7 +90,7 @@ double nearest(const camera::Main& c) {
   std::vector<double> all(from, from + samples);
   for (auto& d : all) {
     const double z = c.near_by / (d + c.deep);  // clip z = near_by - deep * metres, and clip w = metres
-    d = d != never && std::isfinite(z) && z > 0 ? z : std::numeric_limits<double>::max();
+    d = std::isfinite(z) && z > 0 ? std::min(z, far_away) : far_away;
   }
   const auto k = all.begin() + ptrdiff_t(samples * part);
   std::nth_element(all.begin(), k, all.end());

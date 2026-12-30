@@ -764,17 +764,18 @@ if [[ $what != load ]]; then
   fi
   unset EYES_PLANTS; rules=("$main" "$eye")
   # A finished figure is copied into a new buffer: no reason to begin anew, as its skinning is the same for both eyes. Filled again in every frame it is.
+  # Of the restarts one is always there: at the first frame, for a buffer of the scene's own.
   restarts() { grep -c 'the right eye starts again' "$work/$1/anvil12-eyes.log" || true; }
   EYES_FIGURE=1 run figure-beside none picture 200 0.1 eye
   EYES_FIGURE=1 run figure-off 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
-  [[ $(restarts figure-off) == 1 ]] || bad "without the rule a figure in a new buffer should make the right eye start again: $(restarts figure-off) times"
+  [[ $(restarts figure-off) == 2 ]] || bad "without the rule a figure in a new buffer should make the right eye start again: $(restarts figure-off) times"
   rules+=("watch same $(number skin) u5/space0")
   EYES_FIGURE=1 run figure 'stereo=1 from_start=1 distance=0.1 report=50' picture 200 0 eye
   same figure figure-beside 3 || bad "a figure in a new buffer isn't where the right eye sees it"
-  [[ $(restarts figure) == 0 ]] && said figure '1 buffers filled from the skinning stay shared' || bad "a figure in a new buffer makes the right eye start again"
+  [[ $(restarts figure) == 1 ]] && said figure '1 buffers filled from the skinning stay shared' || bad "a figure in a new buffer makes the right eye start again"
   EYES_FIGURE=2 run figure-moves-beside none picture 200 0.1 eye
   EYES_FIGURE=2 run figure-moves 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
-  same figure-moves figure-moves-beside 3 && [[ $(restarts figure-moves) == 1 ]] || bad "a figure that is copied anew in every frame: the right eye sees another frame's, or started again $(restarts figure-moves) times"
+  PIXELS=2000 LEVELS=1 same figure-moves figure-moves-beside 3 && [[ $(restarts figure-moves) == 2 ]] || bad "a figure that is copied anew in every frame: the right eye sees another frame's, or started again $(restarts figure-moves) times"
   # A cut to a lens 3.6 times as long. Calculated here, not taken from the log: 2 * 3 % / (lens / metres to the nearest thing) apart, or 1.667 / lens of what is set. The camera beside
   # the left one stands there from the start, so the pictures from the 120th frame on count.
   close_up='stereo=1 after=40 dlss=1 distance=0.065'; near=$(awk 'BEGIN {printf "%.6f", .06 * 1.08 / (1.357995 * 3.638)}')
