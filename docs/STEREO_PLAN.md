@@ -1433,11 +1433,26 @@ changes too or 3D starts anew. The plants had a fault of the same kind.
 eye sees at its edge then has the left eye's priority. *Test:* count the records whose states differ between the eyes: above 0 in a flight without the cure,
 0 right after the copy with it. If it is 0 while something is torn, the explanation is wrong. Shadows has passes of the same names (static).
 
-### Near things softer in the right eye only: open
+## Near things smeared in the right eye only (Resynced): probable cause and cure
 
-*Seen (r29's saved pairs, both flights):* palm leaves and an awning very near to the camera are smeared sideways in the right eye and sharp in the left, on both
-sides of the picture; things farther away are equally sharp. The game's motion blur ran in the first flight (log). A wrong motion vector for near things in the right
-eye would look like this (not established): the motion texture of both eyes for one such frame would tell.
+*Seen (saved pairs of r29, a screenshot of r25's flight with dev.6):* trunks, leaves and an awning very near to the camera are smeared in the right eye and
+sharp in the left, while the game's motion blur runs.
+
+*Measured (76 pairs of r29, 22,397 places of 96 pixels):* the offset against infinity decides. Up to 60 pixels of a picture 3840 wide (3.1 m and farther) at most 1 % of the places are
+clearly softer in one eye. At 60 to 80 pixels 27 % are in the right eye and 2 % in the left. Nearer than that only 22 places could be compared.
+
+*Not the motion vectors (measured, both eyes' motion textures of 8 frames of r29):* the right eye's differ from the left's by 0.05 pixels in the median at 10 to 25 m, and by 1.5 at 2.9 m, as the flight forward makes them.
+With the left eye's previous matrix it would be the whole offset, 43 pixels there.
+
+*Probable cause (static, from the shader):* `CalculateBlurParamsEaseInMotionBlur` weakens the blur of what moves only as the camera does. It takes a place from the depth
+with the main block's rows 83 to 86, which move for the right eye, and projects it with a matrix of its own, `b0/space5` (92 bytes), rows 0, 1 and 3, which no rule moves. If the motion differs from the texture's by more than a
+threshold (row 4), the blur gets its other strength. In the right eye the difference is the offset itself: 123 pixels at 1.5 m, 18 at 10 m. A threshold between them fits the
+measured step. The length of the smear follows the real motion, so nothing is smeared at rest.
+
+*Not known:* the block's values, and whether its matrix is the previous frame's camera. No capture holds them.
+
+*Cure (plan):* move that matrix (`c0` at row 0) with the camera it belongs to, probably the frame before's. *Test:* write the block down in the next start, and the same flight with the rule on and off;
+the places at 60 to 80 pixels have to be as sharp in both eyes. Until then the game's motion blur can be switched off. Shadows' shader of that name declares and reads the same rows of this block (static).
 
 ## Lanterns "with light at the wrong depth" (Resynced): open
 
