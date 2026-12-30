@@ -1,6 +1,6 @@
 // Stands in for the NVIDIA driver's _nvngx.dll in tools/lab/neural-test, to prove that test without an NVIDIA card or library. It takes the call of DLSS 5 only when
 // every value is there with its right type; it loads no library, and its "network" is the picture with its upper left quarter shown twice.
-// NEURAL_REFUSES=start|available|create|evaluate: that step fails, as NVIDIA's may.
+// NEURAL_REFUSES=start|available|create|create-11|evaluate: that step fails, as NVIDIA's may; create-11: with Direct3D 11 only.
 #include <d3d11.h>
 #include <d3d12.h>
 #include <nvsdk_ngx_defs.h>
@@ -108,7 +108,7 @@ NVSDK_NGX_Result needs(NVSDK_NGX_FeatureRequirement* out) { out->FeatureSupporte
 EXPORT(int) neural_standin() { return 1; }  // so that nobody takes it for the driver's
 BOTH(D3D11, ID3D11Device)
 BOTH(D3D12, ID3D12Device)
-EXPORT(NVSDK_NGX_Result) NVSDK_NGX_D3D11_CreateFeature(ID3D11DeviceContext*, NVSDK_NGX_Feature f, NVSDK_NGX_Parameter* p, NVSDK_NGX_Handle** h) { return create(f, p, h); }
+EXPORT(NVSDK_NGX_Result) NVSDK_NGX_D3D11_CreateFeature(ID3D11DeviceContext*, NVSDK_NGX_Feature f, NVSDK_NGX_Parameter* p, NVSDK_NGX_Handle** h) { return refuses("create-11") ? NVSDK_NGX_Result_FAIL_PlatformError : create(f, p, h); }
 EXPORT(NVSDK_NGX_Result) NVSDK_NGX_D3D12_CreateFeature(ID3D12GraphicsCommandList*, NVSDK_NGX_Feature f, NVSDK_NGX_Parameter* p, NVSDK_NGX_Handle** h) { return create(f, p, h); }
 EXPORT(NVSDK_NGX_Result) NVSDK_NGX_D3D11_EvaluateFeature(ID3D11DeviceContext* c, const NVSDK_NGX_Handle* h, const NVSDK_NGX_Parameter* p, void*) {
   const auto* f = reinterpret_cast<const Feature*>(h);
