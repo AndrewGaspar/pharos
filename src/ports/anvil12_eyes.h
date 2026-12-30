@@ -23,7 +23,7 @@ namespace anvil12::eyes {
 using Microsoft::WRL::ComPtr;
 
 // Copies that can be switched off one at a time, to prove that the test notices: [eyes] off=
-enum Copies : unsigned { reserved = 1, placed = 2, committed = 4, constants = 8, predication = 16, queries = 32, indirect = 64, structures = 128,
+enum Copies : unsigned { reserved = 1, placed = 2, committed = 4, constants = 8, predication = 16, queries = 32, indirect = 64,
                         contents = 256,  // what the left eye has when 3D is switched on
                         fed = 512 };     // buffers that aren't written by a shader, but filled from one that is
 struct Settings {
@@ -134,7 +134,6 @@ struct Res {
   std::atomic<char*> cpu_right{};
   // How it was made, for a copy that is made later.
   Copies kind{};
-  bool structure{};
   Memory* memory{};
   UINT64 at{};
   D3D12_HEAP_PROPERTIES properties{};

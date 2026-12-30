@@ -242,7 +242,7 @@ bool copy_contents(Q* queue) {
   if (!list) return false;
   std::vector<D3D12_RESOURCE_BARRIER> before, after, others;
   std::vector<Res*> copied;
-  UINT hidden = 0, built = 0, maps = 0;
+  UINT hidden = 0, maps = 0;
   double bytes = 0;
   std::vector<Memory*> seen;
   std::vector<std::pair<const Res*, UINT64>> sizes;
@@ -260,10 +260,6 @@ bool copy_contents(Q* queue) {
     if (other && !r->gone && (r->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) && r->desc.Width == r->desc.Height && ++maps <= 12)
       ACO_LOG("eyes: a square depth map isn't copied: %s, used last as %llu; its memory has %s, used last as %llu", described(*r).c_str(), (unsigned long long)r->activated, described(*other).c_str(),
               (unsigned long long)other->activated);
-    if (r->structure) {  // it can't be copied by its bytes; the game builds what it traces against every frame
-      ++built;
-      continue;
-    }
     if (here) copied.push_back(r);
     if (r->va) continue;  // buffers are in the common state between submissions
     // The copy may be in other states than the original: while 3D rests, only the left eye's change.
@@ -295,8 +291,8 @@ bool copy_contents(Q* queue) {
   if (!g_worker.submit(queue) || !g_worker.wait()) return g_unfinished = true, false;
   for (auto* r : all)
     if (r->written) r->right_state = r->state;
-  ACO_LOG("eyes: %zu resources copied from the left eye, %.0f MiB; %u share memory that another one has now (%u of them square depth maps), %u acceleration structures wait to be built", copied.size(),
-          bytes / MiB, hidden, maps, built);
+  ACO_LOG("eyes: %zu resources copied from the left eye, %.0f MiB; %u share memory that another one has now (%u of them square depth maps)", copied.size(),
+          bytes / MiB, hidden, maps);
   return true;
 }
 
@@ -905,7 +901,7 @@ void read_settings(bool first) {
     move_by(moves);
     const auto off = text(L"off"), fault = text(L"fault");
     const std::pair<const char*, unsigned> kinds[] = {{"reserved", reserved}, {"placed", placed}, {"committed", committed}, {"constants", constants}, {"predication", predication},
-                                                      {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
+                                                      {"queries", queries}, {"indirect", indirect}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
     g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : fault == "quads" ? Settings::quads : fault == "once" ? Settings::once : Settings::none;

@@ -159,6 +159,10 @@ bool relative_at(const float* row) {
   return std::all_of(row, row + 4, [](float x) { return plausible(x, x, 0); });
 }
 
+bool place_at(const float* row) {
+  return row[3] != 0 && std::all_of(row, row + 3, [](float x) { return plausible(x, x, 0); });
+}
+
 void move(float* block, const std::vector<Field>& fields, const Main& camera, double distance) {
   for (const auto& f : fields) {
     const Vec& right = f.before ? camera.right_before : camera.right;
@@ -195,12 +199,16 @@ void move(float* block, const std::vector<Field>& fields, const Main& camera, do
       case Kind::relative:  // the moved camera's places are that much shorter, and the result has to be the same
         for (int r = 0; r < f.vectors; ++r) add(v[r * 4 + 3], v[r * 4] * d[0] + v[r * 4 + 1] * d[1] + v[r * 4 + 2] * d[2]);
         break;
+      case Kind::places:
+        for (int r = 0; r < f.vectors; ++r)
+          for (int i = 0; i < 3; ++i) add(v[r * 4 + i], -d[i]);
+        break;
     }
   }
 }
 
 std::string describe(const std::vector<Field>& fields) {
-  static const char* const names[] = {"rows", "columns", "place", "point", "opposite", "split", "unproject", "unproject-t", "clip", "relative"};
+  static const char* const names[] = {"rows", "columns", "place", "point", "opposite", "split", "unproject", "unproject-t", "clip", "relative", "places"};
   std::string text;
   for (const auto& f : fields)
     text += (text.empty() ? "" : " ") + std::string(names[int(f.kind)]) + (f.before ? "'" : "") + "@" + std::to_string(f.at * 4);

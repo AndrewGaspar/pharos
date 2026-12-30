@@ -89,40 +89,40 @@ std::shared_ptr<Records> take(ID3D12Resource* to, UINT64 at, ID3D12Resource* fro
   r->from = f, r->first = first, r->bytes = bytes, r->shadows = shadows, r->filled = false;
   return r;
 }
-// All such copies of one submission.
+// All such copies of one submission. A lamp's place and its shadow belong together: a pair is moved, or stays as it is. With ray tracing there are two: the
+// lamps of the picture, and those that light what the rays hit. The shaders of both take places relative to the moved camera.
 void fill(const std::vector<Records*>& all, const camera::Main& camera, double distance) {
-  static std::vector<char> data;  // g_submitting
-  size_t pairs = 0;
-  for (auto* a : all)
-    for (auto* b : all) pairs += !a->shadows && b->shadows && a->from == b->from && a->bytes / lamp == b->bytes / shadow && b->first == a->first + (a->bytes + 255) / 256 * 256;
-  // With ray tracing there are two such pairs, and nobody has followed the second one.
-  const bool one = pairs == 1 && all.size() == 2;
-  if (!one) EYES_NOTE("copies with the sizes of lamps that aren't one pair (%zu copies, %zu pairs): the right eye gets them as they are", all.size(), pairs);
+  static std::vector<char> data[2];  // g_submitting
   const float step[3] = {float(camera.right[0] * distance), float(camera.right[1] * distance), float(camera.right[2] * distance)};
-  const auto bring = [&](Records& r, bool move) {
+  const auto bring = [&](const Records& r, std::vector<char>& out, bool move) {
     void* p{};
-    if (r.first + r.bytes > r.from->size || FAILED(r.from->left->Map(0, nullptr, &p))) {
-      EYES_NOTE("the game's lamps can't be read: the right eye has none in this frame");
-      memset(r.cpu, 0, r.bytes);
-      return true;
-    }
-    data.resize(r.bytes);
-    read_upload(data.data(), static_cast<const char*>(p) + r.first, r.bytes);
+    out.assign(r.bytes, 0);
+    if (r.first + r.bytes > r.from->size || FAILED(r.from->left->Map(0, nullptr, &p))) return EYES_NOTE("the game's lamps can't be read: the right eye has none in this frame"), true;
+    read_upload(out.data(), static_cast<const char*>(p) + r.first, r.bytes);
     const D3D12_RANGE nothing{};
     r.from->left->Unmap(0, &nothing);
-    if (move && !(r.shadows ? move_shadows : move_lamps)(data.data(), r.bytes / (r.shadows ? shadow : lamp), step)) return false;
-    memcpy(r.cpu, data.data(), r.bytes);
-    return true;
+    return !move || (r.shadows ? move_shadows : move_lamps)(out.data(), r.bytes / (r.shadows ? shadow : lamp), step);
   };
-  bool moved = one && camera.known && distance != 0;
-  if (moved) {  // both or none: a lamp and its shadow belong together
-    moved = bring(*all[0], true) && bring(*all[1], true);
-    if (moved) g_counted.moved += all[0]->bytes / (all[0]->shadows ? shadow : lamp);
-    else EYES_NOTE("a lamp's record holds something that is no place: the right eye gets them as they are");
-  }
-  if (!moved) {
-    for (auto* r : all) bring(*r, false);
-    if (distance != 0) g_counted.left += all.size();
+  const auto belong = [](const Records& a, const Records& b) {
+    return !a.shadows && b.shadows && a.from == b.from && a.bytes / lamp == b.bytes / shadow && b.first == a.first + (a.bytes + 255) / 256 * 256;
+  };
+  for (auto* r : all) {
+    if (r->shadows && std::any_of(all.begin(), all.end(), [&](auto* a) { return belong(*a, *r); })) continue;  // comes with its places
+    std::vector<Records*> set{r};
+    for (auto* b : all)
+      if (belong(*r, *b)) set.push_back(b);
+    bool moved = set.size() == 2 && camera.known && distance != 0;
+    if (moved && !(moved = bring(*set[0], data[0], true) && bring(*set[1], data[1], true))) EYES_NOTE("a lamp's record holds something that is no place: the right eye gets them as they are");
+    if (moved) g_counted.moved += r->bytes / lamp;
+    else {
+      if (set.size() != 2) EYES_NOTE("a copy with the size of lamps, or of their shadows, that isn't half of one pair: the right eye gets it as it is");
+      if (distance != 0) g_counted.left += set.size();
+    }
+    for (size_t i = 0; i < set.size(); ++i) {
+      auto& bytes = data[i != 0];
+      if (!moved) bring(*set[i], bytes, false);
+      memcpy(set[i]->cpu, bytes.data(), set[i]->bytes);
+    }
   }
 }
 void report(double frames) {

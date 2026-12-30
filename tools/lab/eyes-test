@@ -22,7 +22,7 @@ proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x8
 lib=$proton/files/lib/wine; wine=${WINE:-wine}
 [[ -d $lib/vkd3d-proton && -d $lib/dxvk ]] || { echo "FAILED: no vkd3d-proton and DXVK in $proton"; exit 1; }
 work=$build/eyes-test; mkdir -p "$work/shaders"
-for x in cull:cs shade:cs pattern:cs remember:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps depths:cs drop_clear:cs drop_update:cs drop_birth:cs drop_light:cs drop:vs temporal:cs between:cs compose:cs stamp:cs; do
+for x in cull:cs shade:cs pattern:cs remember:cs cluster:cs hits:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps depths:cs drop_clear:cs drop_update:cs drop_birth:cs drop_light:cs drop:vs temporal:cs between:cs compose:cs stamp:cs; do
   LD_LIBRARY_PATH=$dxc/lib "$dxc/bin/dxc" -nologo -T "${x#*:}_6_5" -E "${x%:*}" -Fo "$work/shaders/${x%:*}.dxil" "$root/tools/probe/anvil12_eyes.hlsl"
 done
 export WINEPREFIX=$work/prefix WINEDEBUG=${WINEDEBUG:--all} VKD3D_DEBUG=${VKD3D_DEBUG:-err} DXVK_LOG_LEVEL=error DXVK_LOG_PATH=none
@@ -494,7 +494,7 @@ if [[ $what != load ]]; then
   grep -q 'only at listed rows' "$work"/{still,moved}/anvil12-eyes.log && bad "looking only at listed rows finds something else than the whole block"
   if [[ $GPU == software ]]; then
   broken=1
-  for part in reserved placed committed constants predication queries indirect structures fed; do
+  for part in reserved placed committed constants predication queries indirect fed; do
     run "without-$part" "stereo=1 from_start=1 distance=0.1 off=$part" picture 200 0 eye
     same "without-$part" beside 3 && bad "nobody notices that $part are the left eye's"
   done
@@ -638,13 +638,35 @@ if [[ $what != load ]]; then
     same lamps-off lamps-beside 3 && bad "nobody notices that the light of lamps stays the left eye's"
     EYES_SCRIPT='60:lamplight=1' run lamps-switched 'stereo=1 from_start=1 distance=0.1 tails=1' picture 200 0 eye
     same lamps-switched lamps-beside 5 || bad "the light of lamps can't be switched on while it runs"
-    EYES_LAMPS=2 run lamps-pairs 'stereo=1 from_start=1 distance=0.1 lamplight=1' picture 200 0 eye
-    same lamps-pairs lamps-off 0 && said lamps-pairs "aren't one pair .4 copies, 4 pairs." || bad "two pairs of such copies aren't left alone"
     EYES_LAMPS=3 run lamps-odd-off 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
     EYES_LAMPS=3 run lamps-odd 'stereo=1 from_start=1 distance=0.1 lamplight=1' picture 200 0 eye
     same lamps-odd lamps-odd-off 0 && said lamps-odd 'something that is no place' || bad "a record that holds no place isn't left alone"
   fi
-  unset EYES_LAMPS
+  # With ray tracing: a second pair for what the rays meet, and a block with each light's place and reach, from which a pass works out who lights where.
+  # What the rays meet is built in every 16th frame only, so a switch to 3D falls between two builds.
+  export EYES_LAMPS=2; lights="$(number cluster) clusters 5 16384 p0-1023 cluster"
+  rules=("$main" "$eye" "$lights")
+  run rays-plain none picture 200 0 eye
+  run rays-beside none picture 200 0.1 eye
+  run rays-still 'stereo=1 from_start=1 distance=0 lamplight=1 groups=main,own,clusters' picture 200 0 eye
+  [[ $(left rays-still) == "$(left rays-plain)" ]] && all_equal rays-still 190 || bad "what lights the rays' places changes something at distance 0"
+  run rays 'stereo=1 from_start=1 distance=0.1 lamplight=1 report=50 groups=main,own,clusters' picture 200 0 eye
+  same rays rays-beside 3 || bad "the lights of what the rays meet aren't where a camera beside the left one has them"
+  said rays 'the light of lamps, per frame: 9.0 lamps moved; since the last line 0 copies' || bad "the log doesn't say that both pairs of lamps were moved"
+  said rays 'behind rays of the same submission' && bad "a build before the rays is taken for one behind them"
+  run rays-switched-still 'stereo=1 after=33 distance=0 lamplight=1 groups=main,own,clusters' picture 200 0 eye
+  [[ $(left rays-switched-still) == "$(left rays-plain)" ]] && all_equal rays-switched-still 150 || bad "3D switched on between two builds: the rays of the eyes meet different things"
+  run rays-switched 'stereo=1 after=33 distance=0.1 lamplight=1 groups=main,own,clusters' picture 200 0 eye
+  same rays-switched rays-beside 5 || bad "3D switched on between two builds: the right eye isn't what a camera beside the left one sees"
+  if [[ $GPU == software ]]; then
+    broken=1
+    run rays-no-lamps 'stereo=1 from_start=1 distance=0.1 groups=main,own,clusters' picture 200 0 eye
+    same rays-no-lamps rays-beside 3 && bad "nobody notices that both pairs of lamps stay the left eye's"
+    run rays-no-clusters 'stereo=1 from_start=1 distance=0.1 lamplight=1 groups=main,own' picture 200 0 eye
+    same rays-no-clusters rays-beside 3 && bad "nobody notices that the lights' reach stays the left eye's"
+    broken=
+  fi
+  unset EYES_LAMPS; rules=("$main" "$eye")
   # Particles that are born by the depth of the eye that simulates them, as Resynced's splashes: one simulation for both eyes. Two threads record two sets.
   export EYES_PARTICLES=1
   drops=("watch particles $(number drop_update) u5/space0,u1/space0" "watch particles $(number drop_birth) u5/space0,u1/space0")

@@ -35,7 +35,7 @@ condition for a correct picture.
 | The same camera is also in other blocks: pass culling (`b0/space4`, 1,280 bytes), the MSD denoiser and its upscale (`b0/space3`, 768 bytes), a depth reprojection pass (`b0/space3`) and one drawing pass (`b0/space5`) | captured. A lower limit: the probe then saw plain projections and transforms only, not view-projections or frustum planes. It does now |
 | Indirect arguments carry no buffer addresses | captured: 658 indirect calls, and none of the 3,390 signatures the game had made has one |
 | All work ran on one queue. The compute queue got 11 lists with nothing in them. With frame generation at 2x, two more queues get one list each after the game's own: compute (about 220 calls) and a copy | captured (r5, r11) |
-| One acceleration structure build in the frame, top level | captured |
+| One acceleration structure build in this frame, top level, 76 instances copied from the CPU's memory. **Not one a frame:** seven frames of r11 trace rays and build nothing | captured |
 | 110 of the 748 shaders that ran are not in the shader bank | captured: none is a compute shader, so probably materials (inferred). Our tables can't name them |
 | Of the other 638, 477 have a shader of the same name in Shadows with the same constant buffer slots; 43 have it with other slots, 118 don't have it | captured, compared with Shadows' bank (static) |
 | Virtual geometry culling has its own constants (`b0/space4`), and so do the NRD denoiser and TAA. In Resynced it reads `b0/space1` as well, in Shadows only `b0/space4` | static. **In Shadows, moving `b0/space1` alone will not move the culling** |
@@ -233,9 +233,9 @@ On a card it takes the lab's GPU lock, reads the kernel's log after every progra
 - 3D off, and the left eye in 3D: the same picture as without the base, to the bit. At zero separation both eyes are equal in every frame with 3D on (194 of 194).
 - At 0.1 m the right eye against a camera that really stands there: at most 7 of 230,400 pixels differ, by 1 of 255. "Equal" allows 50 pixels and 3 of 255, for rounding.
 - Switched on while it runs: equal in 156 of 156 frames; at 0.1 m as above. Off and on a second time: no pixel differs. With too little memory it refuses, and the left picture doesn't change.
-- Every switched-off part is noticed: reserved, placed and committed copies, constants, predication, queries, indirect arguments, acceleration structures, buffers filled by a copy, the contents at
+- Every switched-off part is noticed: reserved, placed and committed copies, constants, predication, queries, indirect arguments, buffers filled by a copy, the contents at
   the switch, a missing row, and a moved leftover row. The buffers filled by a copy show at zero separation only (4 of 194 frames equal); at 0.1 m 20 pixels differ, which passes as rounding by their
-  number but not by their size (24 of 255). The acceleration structure is the next weakest, with 221 pixels.
+  number but not by their size (24 of 255). Since 29 December 2026 acceleration structures have no copy ("Ray tracing for both eyes").
 - Other swapchain buffers while the pictures are being copied, and new buffers that start the right eye again in frames 101 and 131: the eyes stay equal. The versions before 2026-12-28 fail here in software:
   Khronos's validation layer reports a texture in the wrong layout at each of the three restarts (none now), and 0 of 2 pictures were held (2 now). vkd3d-proton's swapchain waits for the queue by itself, so the missing wait did no visible harm there.
 - A list that is begun again with another allocator, never sent and released while its first run is still going: what it used stays with the first allocator (the version of milestone 4, `e4668ba8264f`, gives it up; vkd3d-proton then keeps it by itself, so no harm showed).
@@ -323,7 +323,7 @@ Each refusal says why in the log.
 | Predication | 8 to 12 | twice, each on its own buffer |
 | Visibility queries | 9 or 10 | twice; the CPU gets the sum, a GPU buffer its own eye's count |
 | Timestamps, `WriteBufferImmediate` | 10; 466 to 534 | once |
-| Building the top acceleration structure, with ray tracing | 1 | twice. At the switch it isn't copied, but has to be built again |
+| Building the top acceleration structure, with ray tracing | 0 or 1 | **once, the left eye's**, and both eyes trace it ("Ray tracing for both eyes") |
 | `UpdateTileMappings` | seen while loading | once. The copies are ordinary buffers of the full size |
 | The compute queue's 11 lists | 1 submission | twice; they are empty in all nine frames |
 | Frame generation's two queues (priority 100) | at 2x | once, and **3D is refused** or goes off |
@@ -457,10 +457,10 @@ Built 2026-12-28. Everything that changes the picture is off by default. It has 
 - **`tails` without its list (tested):** when the list for the GPU's copies can't be made the CPU copies the rest, and the log says so. *Tested in software:* always, and by turns every 16 frames; both give the pictures without `tails`, to the bit.
 - **Overlapping views** would let the GPU's copy of one block go over the moved rows of the next. None were found in five captured frames; the log now notes one.
 - **`lamplight=1`** (live, with the group `lamps`): the right eye's copies of the lamps' places and shadow matrices come from changed records, as in the table of [ANVIL12_VIEW.md](ANVIL12_VIEW.md), "Lamps light the right eye".
-  - *Inferred, from sizes in the captures:* which copies these are. So all of this has to be true, else the records go over unchanged and the log says why: the targets have exactly 49,152 and 380,928 bytes and are filled from their start; both copies come from the same upload memory, for the same number of lamps, one right behind the other, at multiples of 256; there is one such pair in a submission; every number to be changed is a plausible one.
+  - *Inferred, from sizes in the captures:* which copies these are. So all of this has to be true, else the records go over unchanged and the log says why: the targets have exactly 49,152 and 380,928 bytes and are filled from their start; both copies come from the same upload memory, for the same number of lamps, one right behind the other, at multiples of 256; every number to be changed is a plausible one. Each pair is looked at by itself.
     *Checked against 16 captured frames:* it finds one pair in four, two in nine, no such copies in three, and nothing that isn't part of a pair.
-  - All nine frames with two pairs have ray tracing on, and nobody has followed the second pair, so nothing is moved then. One frame with ray tracing has a single pair, the lamps' own; there they would move, so with ray tracing lamps could jump. It stays off until P6 anyway.
-  - *Tested in software:* five lamps in records of the game's layout, each row and plane with a part in the picture. The right eye is that of a camera beside the left one, also when it is switched on while running. With it off, or with one row, one plane or the places left out, the test fails. Two pairs, and a record with a number that is none, are left alone.
+  - All nine frames with two pairs have ray tracing on. The second pair is the lights of what the rays hit, and it moves too (29 December 2026, "Ray tracing for both eyes"). Until then a frame with two pairs moved nothing.
+  - *Tested in software:* five lamps in records of the game's layout, each row and plane with a part in the picture. The right eye is that of a camera beside the left one, also when it is switched on while running. With it off, or with one row, one plane or the places left out, the test fails. A record with a number that is none is left alone.
   - **The lamps get their own frame's camera** (*captured, static*). In all 13 captured frames with such copies they are in the submission that also holds all 200 to 216 blocks of the main view's size, and no earlier submission of the frame has one.
     The DLL reads all blocks of a submission before it moves anything, so a turn doesn't give lamps the last frame's direction, although their copies come first in the list. If a frame were ever split differently, they would get it; nothing in the log would say so.
 - **Group `tiles`:** the rule for `DeferredLightingTilingClassifier*` alone, taken out of `light`. It is the candidate for the dark squares.
@@ -888,7 +888,21 @@ The dark flying pieces shifted by 0 pixels in four of four places. **With the gr
 - **`lamps` alone isn't complete.** Lamps' places and shadow matrices are in two buffers that the CPU fills, relative to the unmoved camera, so lamp light and its shadows have no depth in the right eye. The cure (changed records for the right eye's own copy, `lamplight=1`), and another
   suspect for the dark patches (row 1 of `DeferredLightingTilingClassifier*`, the group `tiles`), are in [ANVIL12_VIEW.md](ANVIL12_VIEW.md), "Lamps light the right eye". Both are built and ran without harm in r21 and r22; no dark patch was in view.
 - **To build:** a rule for matrices to clip space that carry an object. A step of `d` to the right takes `P00 * d` off the last number of the first row (`P00`: the projection's first number) and changes nothing else. Checked with captured camera matrices: the other rows change by less than 0.000001 per metre. It is used only for named rows of named shaders: row 0 here, row 9 of the particle draws.
-- With ray tracing on the clusters do run. Their lights in `b0/space5` stand relative to the camera (static) and need a rule of their own then. Decals (`ClusteredDecalsCull*`) run in both cases; `b0/space4` rows 0 to 2 are probably world to view, which needs raw values.
+- With ray tracing on the clusters do run. Their lights in `b0/space5` stand relative to the camera (static); the group `clusters` moves them ("Ray tracing for both eyes"). Decals (`ClusteredDecalsCull*`) run in both cases; `b0/space4` rows 0 to 2 are probably world to view, which needs raw values.
+
+### Ray tracing for both eyes
+
+*Built and tested in software, 29 December 2026. **Never run in the game.** The package refuses 3D with ray tracing until the lab has shown it clean; the lab's build has `tracing=1`. "Captured" means r5, r11 and r23's pair of frames at one place, "Standard" (`gi_mode` 1) against off.*
+
+- **What the rays meet is shared.** Neither eye's camera is in it: the rays of the four tracing shaders start at places in the world (static), and the CPU lists the 76 things in it (captured). So its buffer has no copy, the right eye builds nothing, and its views name the left eye's.
+  Before, the right eye built its own beside the left one's. The game doesn't build in every frame (captured), so after a switch to 3D the right eye would have traced a structure that was never built. *Tested:* that build fails the test for it, see below.
+- **The lights of what the rays hit** are a second pair of buffers, `t59` and `t60/space1`, read only by `rtgihitlighting` and `rtgispecular` (static). The shader takes a light's place plus row 0 of the main block, minus the hit in the world, so the place is relative to the camera that moves. Captured: 4 or 5 lamps in the picture's pair, 7 in this one. `lamplight=1` moves both.
+- **The clusters** that say which light reaches where are made from `b0/space5`, 16,384 bytes: one row per light, its place relative to the camera and in `w` its reach (static, captured). New kind of row for it, `p0-1023`: xyz moves by the distance if `w` isn't 0 and all three are ordinary numbers. The rule is for the three `ClusteredLightsCull*Omnidirectional` shaders and the group is `clusters`. The grid stands around the camera and needs nothing.
+- **Need no rule** (static): the sun's shadow matrices for the hits, which take places in the world, and the denoiser's 752-byte block, which holds only how far the camera moved between frames.
+- **Reservoirs, histories and probes** have a copy for each eye like everything the GPU writes. World probes could be shared, which would save time; they aren't.
+- **Memory:** heaps with such data grow from 1,445 to 1,512 MB at 1280x720 (captured), so by 67 MB for the second eye. At 4K at most 0.3 GB is expected (calculated from the render size).
+- **Tested in software** (`eyes-test`, `rays-*`): four things that rays from places in the world meet, built in every 16th frame only; the rows behind the lights in use hold nothing, what is no number, or lights that are gone. The right eye is that of a camera beside the left one (at most 8 pixels, by 1 of 255), at distance 0 both are equal, and both also hold when 3D comes on between two builds. Without the second pair or without the clusters the test fails.
+- **Only the game can show:** equal eyes at distance 0 (something random or timed would show there), a clean switch, the time for each eye, the look at the real eye distance, and "Extended" (`gi_mode` 2), which adds `rtgispecular` and passes of a denoiser that no captured rule was made for.
 
 ### Still wrong in the right eye after r19
 

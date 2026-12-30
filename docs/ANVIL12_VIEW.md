@@ -263,7 +263,7 @@ From r15's and r18's pictures, r18's captured frame and the shaders. No new run,
 | shadow, 744 | rows at 528, 544, 560, 576 (the pattern a lamp throws) | the same; 592 to 623 stay |
 | shadow, 744 | six planes: direction at 624, 644, 664, 684, 704, 724, each with two numbers 12 bytes on | second number `+= first * (direction . r) * d` |
 
-  The hair's lighting reads the same two buffers, so this cures its lamps too. `t59` and `t60/space1` have the same record sizes for ray tracing's lights and weren't followed. Passes whose shaders aren't in the bank may read lamps as well.
+  The hair's lighting reads the same two buffers, so this cures its lamps too. `t59` and `t60/space1` have the same record sizes for the lights of what rays hit, and need the same change (static: [STEREO_PLAN.md](STEREO_PLAN.md), "Ray tracing for both eyes"). Passes whose shaders aren't in the bank may read lamps as well.
 
 ## GPU time per pass
 
@@ -413,7 +413,7 @@ code moves only what the list above allows, whatever this table says.
 | `b0/space5`, 304 bytes, no `b0/space1` | the depth pyramid's visibility test (`hierarchicalvisibility`), 31 items | **shift**, the same high part (static, from Shadows). Making the pyramid itself: **leave** |
 | `b0/space2`, 15 KB; `b0/space5`, 1,456 bytes | instance culling (`cullinstances`, `instanceculling`): planes and positions | **shift** expected (static, from Shadows) |
 | `b0/space3`, 188 bytes, no `b0/space1` | terrain patch occlusion culling | **unknown** |
-| `b0/space3`, 72 bytes | clusters of lights and decals. The lights' ran only with ray tracing on (captures of r15 and r17) | **leave**: the size of the grid (static). The lights' places are in `b0/space5`, see [STEREO_PLAN.md](STEREO_PLAN.md) |
+| `b0/space3`, 72 bytes | clusters of lights and decals. The lights' ran only with ray tracing on (captures of r15 and r17) | **leave**: the size of the grid (static). The lights' places are in `b0/space5`, which the group `clusters` moves, see [STEREO_PLAN.md](STEREO_PLAN.md) |
 | `b0/space0`, 23.4 KB, one for the whole frame | declared in 38 of the frame's 127 shader files: lights, shadow masks, water, GI | **unknown**: probably light lists and shadow matrices |
 | `b0/space1` plus small blocks | ambient occlusion, screen reflections, sun shadow mask, screen-space shadows, GI rays from the screen | **shift** by `b0/space1`; their own blocks **unknown** |
 | `b0/space2`, 2,848 bytes; `b0/space3`, 6,480; `b0/space4`, 1,064 | clouds, fog volume, sky in the distance | **unknown** |
