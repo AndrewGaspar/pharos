@@ -125,6 +125,10 @@ bool Params::get(const char* n, float* v) const {
   return slot<NVSDK_NGX_Result(NVSDK_NGX_Parameter*, const char*, float*)>(p_, kGetF)(p_, n, v) ==
          NVSDK_NGX_Result_Success;
 }
+bool Params::get(const char* n, unsigned long long* v) const {
+  return slot<NVSDK_NGX_Result(NVSDK_NGX_Parameter*, const char*, unsigned long long*)>(p_, kGetULL)(p_, n, v) ==
+         NVSDK_NGX_Result_Success;
+}
 bool Params::get(const char* n, void** v) const {
   return slot<NVSDK_NGX_Result(NVSDK_NGX_Parameter*, const char*, void**)>(p_, kGetVoidPtr)(p_, n, v) ==
          NVSDK_NGX_Result_Success;
@@ -243,16 +247,23 @@ bool dlss_available() { return g_dlss_available; }
 
 Params alloc_params() { return g_initialized_device ? allocate_params() : Params(); }
 
+Params capability_params() {
+  NVSDK_NGX_Parameter* p = nullptr;
+  if (g_initialized_device) g.get_capability_params(&p);
+  return Params(p);
+}
+
 void destroy_params(Params& p) {
   if (p) g.destroy_params(p.get());
   p = Params();
 }
 
-NVSDK_NGX_Handle* create_feature(ID3D11DeviceContext* ctx, NVSDK_NGX_Feature feature, Params& p) {
+NVSDK_NGX_Handle* create_feature(ID3D11DeviceContext* ctx, NVSDK_NGX_Feature feature, Params& p, NVSDK_NGX_Result* result) {
   NVSDK_NGX_Handle* h = nullptr;
   const std::lock_guard gate(device_gate());
   NVSDK_NGX_Result r = g.create_feature(ctx, feature, p.get(), &h);
   ACO_LOG("ngx: CreateFeature(%d) -> %s", feature, result_str(r));
+  if (result) *result = r;
   return NVSDK_NGX_SUCCEED(r) ? h : nullptr;
 }
 
