@@ -874,7 +874,7 @@ void read_settings(bool first) {
     const auto own = text(key);
     return own.empty() ? option(key, fallback) : own;
   };
-  comfort::want(atof(option(L"max_crossed").c_str()));
+  comfort::want(atof(either(L"max_crossed").c_str()));
   g_wish.convergence = std::max(0., atof(either(L"convergence").c_str()));
   const auto how = either(L"show", mode.empty() ? L"left" : L"sbs");
   g_wish.show = how == "right" ? right_eye : how == "middles" ? middles : how == "sbs" || how == "diff" ? side_by_side : left_eye;

@@ -338,10 +338,24 @@ struct Lists {
   }
 };
 bool frozen{};  // EYES_FREEZE=1: the camera stands, and every frame writes the same constants to the same place
+// EYES_CUT=100:3.6:1: from that frame on the lens is so many times longer; with a third number other than 0 DLSS is told in that frame to begin anew.
+struct Cut {
+  UINT frame = ~0u;
+  double zoom = 1;
+  int told = 0;
+  Cut() {
+    if (const char* s = getenv("EYES_CUT")) sscanf(s, "%u:%lf:%d", &frame, &zoom, &told);
+  }
+};
+const Cut& cut() {
+  static const Cut one;
+  return one;
+}
 Frame camera_at(UINT frame) {
+  const double zoom = frame >= cut().frame ? cut().zoom : 1;
   if (frozen) frame = 5;
   const auto at = [](int n) { return Camera{.06 * std::sin(n * .11), .03 * std::cos(n * .07), {10, 20, 3}}; };
-  return {at(int(frame)), at(int(frame) - 1), .001 * (frame % 3), -.0007 * (frame % 2)};
+  return {at(int(frame)), at(int(frame) - 1), .001 * (frame % 3), -.0007 * (frame % 2), false, zoom};
 }
 
 // EYES_SCRIPT="60:stereo=0 120:fg.multiplier=3": what to write to the base's settings in which frame, in [eyes] or the section before the point.
@@ -739,7 +753,7 @@ int picture(UINT frames, double stand, const char* file) {
       const auto f = camera_at(frame);
       const auto now = f.now.beside(eye ? apart : 0), before = f.before.beside(eye ? apart : 0);
       const auto seen_by = [&](const Camera& c, const double (&at)[3], double (&out)[4], double part) {
-        const M all = lens(fx, fy, 0, 0) * c.to_view();
+        const M all = lens(fx * f.zoom, fy * f.zoom, 0, 0) * c.to_view();
         for (int i = 0; i < 4; ++i) out[i] = all.m[i][0] * at[0] + all.m[i][1] * at[1] + all.m[i][2] * at[2] + all.m[i][3];
         out[0] += (eye ? 2 : -2) * part * out[3];
       };
@@ -1029,7 +1043,7 @@ int picture(UINT frames, double stand, const char* file) {
       }
       const UINT nothing[4] = {0xffc00000, 0x7f800000, 7, 0};
       memcpy(own + 100, nothing, 16);
-      const M to_clip = lens(fx, fy, f.jx, f.jy) * there.to_view(), object{{{1.1, 0, 0, 12.6}, {0, 1, 0, 14}, {0, 0, .6, 4.1}, {0, 0, 0, 1}}}, all = to_clip * object;
+      const M to_clip = lens(fx * f.zoom, fy * f.zoom, f.jx, f.jy) * there.to_view(), object{{{1.1, 0, 0, 12.6}, {0, 1, 0, 14}, {0, 0, .6, 4.1}, {0, 0, 0, 1}}}, all = to_clip * object;
       const auto before = f.before.beside(stand);
       for (int i = 0; i < 16; ++i) own[48 + i] = float(all.m[i / 4][i % 4]), own[64 + i] = float(to_clip.m[i / 4][i % 4]);
       for (int i = 0; i < 3; ++i) own[80 + i] = float(there.eye[i]), own[84 + i] = float(before.eye[i]);
@@ -1045,7 +1059,7 @@ int picture(UINT frames, double stand, const char* file) {
     memcpy(mapped + at + own_at, own, sizeof(own));
     for (UINT k = 0; solids && k < 2; ++k) {
       const auto f = camera_at(frame);
-      const M camera = lens(fx, fy, f.jx, f.jy) * there.to_view(), object{{{.9, 0, 0, 11.4}, {0, 1, 0, 13}, {0, 0, .7, 3.6}, {0, 0, 0, 1}}}, all = k ? camera : camera * object;
+      const M camera = lens(fx * f.zoom, fy * f.zoom, f.jx, f.jy) * there.to_view(), object{{{.9, 0, 0, 11.4}, {0, 1, 0, 13}, {0, 0, .7, 3.6}, {0, 0, 0, 1}}}, all = k ? camera : camera * object;
       float its[32 * 4]{};
       for (int i = 0; i < 16; ++i) its[36 + i] = its[52 + i] = float(all.m[i / 4][i % 4]);
       memcpy(mapped + at + own_at + 512 * (k + 1), its, sizeof(its));
@@ -1373,6 +1387,13 @@ int picture(UINT frames, double stand, const char* file) {
       auto* moves = generated ? motion.Get() : image[1].Get();
       change(l, colour.Get(), target, read), change(l, moves, uav, read);
       if (generated) {
+        // EYES_NEAR=1.08,0.2: something that many metres away, over that part of the picture's width. It is in the depth alone.
+        if (static const char* s = getenv("EYES_NEAR"); s) {
+          double metres = 1, wide = 1;
+          sscanf(s, "%lf,%lf", &metres, &wide);
+          const D3D12_RECT r{100, 0, 100 + LONG(W * wide), LONG(H)};
+          l->ClearDepthStencilView(place(dsvs.Get(), 0), D3D12_CLEAR_FLAG_DEPTH, float(.1 / metres - 1.55e-6), 0, 1, &r);
+        }
         change(l, depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, read);
         const auto f = camera_at(frame);
         p.set(NVSDK_NGX_Parameter_Depth, depth.Get()), p.set(NVSDK_NGX_Parameter_MV_Scale_X, float(W)), p.set(NVSDK_NGX_Parameter_MV_Scale_Y, float(H));
@@ -1380,7 +1401,7 @@ int picture(UINT frames, double stand, const char* file) {
         p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, W), p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, H);
       }
       p.set(NVSDK_NGX_Parameter_Color, colour.Get()), p.set(NVSDK_NGX_Parameter_MotionVectors, moves), p.set(NVSDK_NGX_Parameter_Output, upscaled.Get());
-      const int fresh_start = frame == upscales_from || anew;
+      const int fresh_start = frame == upscales_from || anew || (cut().told && frame == cut().frame);
       p.set(NVSDK_NGX_Parameter_Reset, fresh_start);
       if (NVSDK_NGX_FAILED(evaluate_dlss(l, dlss, p.get(), nullptr))) printf("FAILED: DLSS\n"), give_up();
       ID3D12Resource* held{};
