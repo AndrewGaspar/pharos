@@ -3218,7 +3218,9 @@ bool fg12_present_pair(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresen
   join(cfg.fg_sets >= 3 ? 2 : 1);  // earlier pairs still being shown use the other sets
 
   const bool want = pair.wanted && frames >= 300 && cfg.fg_skip.empty();
-  if (want) start_fg_device(sc);
+  // As early as with a flat picture, also while it doesn't run in 3D: else the library loads when 3D ends or Frame Generation is
+  // switched on during play, and a DLSS that is made anew meanwhile stands still for the load, 6.8 s in r35.
+  if (cfg.fg_mode == "d3d12" && frames >= 300 && cfg.fg_skip.empty()) start_fg_device(sc);
   trace_poll(frame.Get());
   bool warming_up = false;
   PairSet* set = nullptr;

@@ -974,6 +974,172 @@ consecutive missed presents it displays the last complete stereo pair. A longer 
 live scene in both halves until replay resumes. The frame statistics record held pairs and mono
 fallbacks separately.
 
+## Half width for each eye (design, 30 December 2026; Origins is built and not run)
+
+Half side by side gives each eye half the picture's width and all of its height: 1920x2160 on a 4K display. Every port draws each eye at
+the full width by default and squeezes it at the end (Origins' `eye_size=half` halves both sides, `width` is the new one). The person's decision, for all games: on the
+Odyssey 3D each eye is 1920x2160 from the start; XREAL glasses, which take full side by side, keep each eye at its full size.
+
+**What it needs.** The picture gets half as wide, the *view* stays 16:9: each pixel then covers twice as much sideways as upwards. DLSS allows
+that, if rendered and finished size have the same shape (NVIDIA's DLSS guide, 310.9, on aspect ratios: the projection comes from the
+display's shape, not from the render size). Quality is 1280x1440 to 1920x2160. Three ways, for Black Flag Resynced:
+
+| | What changes | Saves | Can go wrong | Work |
+|---|---|---|---|---|
+| **a. The game draws 1920x2160 with a 16:9 view** | render, DLSS and everything after it: half the pixels | 7 to 10 % of a frame (below) | the game may take its view from the picture: then it sees half as much to the sides. The HUD is laid out for the picture or for the window, unknown which. Passes that take their shape from the pixels (screen-space reflections and shading, bloom, light tiles) stretch sideways by up to two | small if the game keeps window and picture apart, see below. If not: scaling the projection in every block of both eyes, and wider culling. Then I would leave it |
+| **b. Only DLSS's output and what follows** | output pixels | less than a | 2560 rendered to 1920 finished: DLSS doesn't make a picture smaller. Only with 1920 or less rendered across, and that breaks the shape rule. The buffers after it are the game's | large, not worth it |
+| **c. Only the render width** | rendered pixels | less than a | 1280x1440 to 3840x2160 breaks the shape rule (3 times across, 1.5 times up); full cost after DLSS | like a, for less |
+
+So **a**. Our own part of it is small: with generated frames the game draws into buffers of ours already and the swapchain is ours. The two
+halves are then copied side by side, not squeezed, and frame generation works on 1920x2160 per eye as today, so it costs what it costs now.
+
+**Whether the game goes along is one short start away.** Mirage did it by accident (live, r36, FANOUS.md "Full side by side needs the one-eye window"): with 1920x1080 in its ini and
+a window 3840 wide it drew 1920 across and took its *view* from the window. That was a fault for full side by side, and is what is wanted here. Whether
+Resynced, a later branch of the engine with the same settings (`FullscreenWidth`, `FullscreenHeight`), does the same is not known. The start: the game alone,
+display 3840x2160, 1920x2160 in the clone's ini. To read: the size of the swapchain, the size of the DLSS call, whether a round thing is round after stretching, the HUD.
+
+**What it saves in Resynced.** The game's own *Performance* setting is a ceiling: it draws 1344x756 and lets DLSS write 2688x1512, so it has fewer rendered pixels
+than half width would have (1.02 against 1.84 million) and as many finished ones (4.06 against 4.15). It brought 50.7 pairs a second to 56.4 (r22, 3840x2160, photo mode, the ship): 2.0 ms of 19.7.
+Half width saves 1.4 to 2.0 ms of those (calculated; it depends on how much is rendering and how much is output): **54.6 to 56.4 pairs, 8 to 11 % more**. The HUD and the squeeze
+may add a few tenths of a millisecond, not measured. As in Mirage, resolution matters little here: most of the frame is work that doesn't depend on it, done twice. Only the ship was measured.
+
+**What it saves in Origins,** which the person plays on the same monitor. The four sizes measured in r28 fit one straight line: 7.2 ms, plus 1.36 ms for each million rendered pixels, plus 0.08 ms for each million finished ones
+(fitted to three, and the fourth, 8.7 ms, comes out as 8.6). Half width at Quality is then 10.1 ms instead of 12.9: **22 % less, about 91 instead of 71 fps** (calculated). `half` at Native costs the same (10.2 ms, measured), with half as many lines.
+It takes one change right after the engine's camera builder, which halves the render rect's width while projection and culling stay right, and one pass that needs its shape corrected, the fog's light masks ("Half width in Origins" below).
+Then the upscaler's output, the composite and the UI texture as `half` has them, for the width alone. It is built that way.
+
+**One option for all ports.** `stereo.eye_size` is in the shared catalogue; only Origins has it yet. It got two values, and the saved ones keep their meaning:
+
+| value | label | each eye on a 4K display |
+|---|---|---|
+| `auto` (new) | As the display shows it | half side by side: 1920x2160. Full side by side, a 3D stream, XREAL glasses: full size |
+| `width` (new) | Half the width | 1920x2160, only with half side by side |
+| `window` | Full | 3840x2160, squeezed at the end, as today |
+| `half` | Half | 1920x1080 (Origins only) |
+
+`auto` follows what `stereo.output` has already decided, so it needs no display detection of its own. A port lists the values it can do, and until it can do `width`, its `auto` is `window`.
+
+The default stays `window` in each game until that game's own lab check of `width` has passed; then `auto` becomes its default. In Origins it is the default since v45. Saved values aren't changed.
+
+| Game | There is | Missing | Work | Saves |
+|---|---|---|---|---|
+| Black Flag | buffers and swapchain of our own | does the view follow the window? Copy instead of squeeze | small, if it does | 8 to 11 % more pairs (calculated, one scene) |
+| Origins | `half`, live; `width`, built | the lab check | small | 22 % of the card's time (calculated from four measured sizes) |
+| Odyssey | Origins' renderer | its addresses, then Origins' work; `half` isn't there either | medium, after Origins | probably like Origins, not measured |
+| Valhalla | a doubled swapchain for full width | does its view follow the window? | small or medium | not measured |
+| Mirage | picture and view are apart already (r36) | 1920x2160 in a window 3840 wide, copy instead of squeeze | small | little: at 1920x1080 per eye, Native to Quality (44 % of the rendered pixels) went from 88 to 90 to 98 to 99 fps (r25, r26) |
+| Syndicate, Unity | the mods already tell the game its display's shape, for full width | a mode of half width with that shape held at 16:9; light passes unknown | medium | not measured |
+| Shadows | no mod yet | as Black Flag, whose engine is its next of kin | later | not measured |
+
+### Half width in Origins
+
+`eye_size=width`, and `auto` with half side by side: built on 30 December 2026, one unfinished run in the game (pharos-hang r35, below). `tools/lab/eye-width-test ACOrigins.exe` runs both changes on
+the game's own instructions, read from its file, with a stand-in for the function that writes the rects: passed (30 December, Wine, both executables of the 1.62 install), kept registers and
+stack included. Addresses are RVAs of
+1.62; the engine side is in ENGINE_NOTES.md, "The render size is per axis inside the engine". Two places of the game's code are changed when the DLL loads
+(`src/stereo/eye_width.cpp`), both or neither: if the bytes of either differ, the log says so and `width` and `auto` draw whole eyes.
+
+**1. The render width.** The instruction after the camera builder's last call (a8f6f7) calls a function of ours with the camera. Unless `width` is in effect it returns
+at once. For the main camera, the first in the list at `[[49af518]+0x18]`, it halves the render rect's width (+0x2bc), rounds it to an even number as the builder does, and sets +0x298 to
+that width / the output rect's. With the head-tracked window the renderer has a copy of the main camera, which counts as the main one. The view, culling and the height stay. The builder
+writes both numbers anew each time, so nothing is undone when it is switched off. The builder's other caller (a75b14) works on copies and isn't touched.
+
+**2. The fog's light masks** (170a1d0) took the shape of their view from the render size (170a2f7, 170a302). They now take the camera's own aspect at +0x304, which its projection is
+built with: output width / height, times a pixel aspect at +0x278 that starts as 1, times 4/3 in one view mode (+0x240 = 5, not identified). With whole eyes both are the same number to within the
+rounding of the render size, outside that mode, so this change stays in whatever the option says.
+
+**3. The mod's side** follows `half`: `stereo_eye_size()` says which of the three is in effect, under the same conditions (a pair packed as `hsbs`, no headset, no rig capture).
+
+- `render_scale.cpp` leaves PixelDensity alone, so `width` works with the game's own Resolution Scale (`quality=custom`) too.
+- `upscaler.cpp` upscales to half the window's width and its whole height. The composite repeats each pixel sideways, and the squeeze gives it back unchanged; Frame Generation gets the
+  stretched copy, as with `half`. The LOD bias follows render width / output width, the same ratio as with whole eyes.
+- `temporal.cpp` keeps histories per eye only for textures with the picture's shape. The scene's are half as wide now, so with `width` that shape counts too. Without this both
+  eyes would have shared the engine's own histories (found by reading; the design above didn't name it).
+- When `width` or `auto` is chosen and the patches aren't in, "3D on this display" on the options page says that eyes are drawn at the whole width.
+- The jitter needs nothing: the engine divides it by the halved width (static; ENGINE_NOTES.md). The lab verb `eyewidth` returns the last 24 frames' jitter, as drawn (from the
+  view-projection) and as the upscaler was told, for the check below.
+
+**4. What nobody can tell from the code:** passes that work in pixels, not in angles, become up to twice as wide sideways. Bloom is the first suspect (its chain starts from the
+render size and blurs in pixels), then depth of field, reflections and shading from the screen, and the outline of Senu's targets. FSR 3.1's upscaler computes the view's
+shape from the render size, which is wrong here, but none of its passes reads the two numbers (static: `deviceToViewDepth[2]` and `tanHalfFOV` in FidelityFX SDK 1.1.4). Its disocclusion
+threshold follows the diagonal of the render size, as with any smaller size. FSR's Frame Generation does read them, and never runs in 3D (`fg_d3d12.cpp`). So FSR needs no change, only its look in the lab.
+
+**First run in the game** (30 December 2026, rayblaster, RTX 5090, Discovery Tour, 3840x2160 `hsbs`, Quality, no Frame Generation, build 7777a85a853c; live). Each number is one
+stretch of 6 or 10 seconds:
+
+| | `window` (2562x1440 to 3840x2160 for each eye) | `width` (1282x1440 to 1920x2160) |
+|---|---|---|
+| Giza, sphinx | 70.7, afterwards 71.0 and 68.8 fps, GPU 12.9 to 13.3 ms | 85.8 and 83.9 fps, 10.5 and 10.7 ms |
+| Alexandria, harbour | 69.4, afterwards 68.6 fps, 13.2 and 13.5 ms | 81.6 fps, 10.9 ms |
+
+Seven changes of the size while the game ran all took effect within 2 s.
+
+The pictures of that run, each eye averaged to 1920x1080 as the monitor shows it (measured; the camera stood still only at the harbour, and clouds and light moved on):
+
+- **Place and depth:** masts, house and stones lie on the same pixel in both sizes, and the right eye is shifted against the left by the same amount to within a pixel where things stood still.
+- **Sharpness:** the house and the mast have 92 to 93 % of the detail sideways and 98 to 100 % upwards. Full width taken again has 98 to 99 %, `half` 84 to 87 % sideways. Very thin
+  ropes are fainter in places.
+- **Calm:** between two stills 1.7 s apart at the sphinx, what stood still didn't shift (under 0.01 pixel). Its edges changed by 5 to 6.5 % of their contrast, with full width by 4 to
+  5 %, upright and level ones alike. Two stills don't show flicker from frame to frame.
+
+The check of the jitter measured nothing: it added the projection of the constant block, which holds the jitter too, so the two cancelled. It now takes the view-projection alone (compiled,
+not run).
+
+**The pause at "3D off".** The run ended there, because no frame came for 3 s. The game went on by itself after 6.8 s (log). With `[fg] mode=d3d12` a flat picture loads
+NVIDIA's Frame Generation library even while Frame Generation is off; 3D had been on since the start, so that load came only now and took 6.1 s. The size changed in the same
+moment, DLSS needed a new feature, and creating one waits for the load (`device_gate.cpp`, on purpose: FRAME_GENERATION.md). It takes all of: 3D since the start with `mode=d3d12`,
+Frame Generation not running in 3D, then a change that makes DLSS start anew within those seconds. By the code v44 can do the same with `eye_size=half` (not run). With `mode=off`
+it can't happen. The library now loads at the start in 3D too, as with a flat picture (`fg12_present_pair`; compiled, not run: `half-check widthfg`).
+
+**Whole runs with the early load** (30 December 2026, rayblaster, RTX 5090, 3840x2160 `hsbs`, Quality, d3d11.dll e6a46786adec; live). No Xid, no error, and nothing else worked on the machine during a measurement:
+
+| Run | Place | `window` | `width` | More |
+|---|---|---|---|---|
+| r38 `width` | Giza, sphinx | 69.5, afterwards 69.8 fps, GPU 13.2 ms | 86.3 fps, 10.3 ms | 24 % |
+| r38 | Alexandria, harbour | 68.8, afterwards 67.2 fps, 13.4 and 13.6 ms | 81.8 fps, 10.6 ms | 20 % |
+| r40 `eyes` | story save, Alexandria | 66.0, afterwards 66.1 fps | 80.0 fps | 21 % |
+| r40 | story save, inventory | 106.9, afterwards 108.4 fps | 138.7 fps | 29 % |
+| r40 | story save, buried hall | 87.5, afterwards 88.6 fps | 115.1 fps | 31 % |
+| r41 `widthfsr` | Giza, sphinx, FSR | 76.7 fps, 11.9 ms | 92.8 fps, 9.6 ms | 21 % (each once) |
+
+- **The jitter** as drawn is the jitter the upscaler is told, in both sizes (r38; left over 0.000 pixel).
+- **Video memory** at the sphinx: 7,235 MiB with `window`, 5,889 with `width` (r38).
+- **No camera of the wrong eye** and no camera left at the whole width in the save, the inventory and the hall (r40).
+- **With the head-tracked window** (`head.mode=miniature`, simulated moving eyes, `eye_size=auto`; r43): 80.4 fps standing, 83.0 turning, 74.2 walking at the same save; no late, early or wrong camera;
+  nothing missing at the edges in four pictures. No run at the whole width to compare, and not seen on the G9.
+- **3D off and on** without a pause of half a second or more, with `mode=off` (r38) and with `mode=d3d12` (r42 `widthfg`). In r42 NVIDIA's library loaded once, at the start, in 7.9 s in the
+  background. In 3D with Frame Generation off it cost no video memory that shows between two starts (5,746 MiB).
+- **The package of v45 with its shipped settings** (r44; Frame Generation on, Quiver's Sight layer loaded): 63.6 drawn and 63.6 generated pictures a second, 85.8 fps with Frame Generation off. 3D
+  off and on, Frame Generation off and on and a walk, without a pause of half a second or more after the start.
+- **Frame Generation in 3D** at half width: 64.9 drawn and 64.9 generated pictures a second (r42). Switching it on for the first time stops the picture for 1.2 s: NVIDIA's library needs 1.1 s to
+  create the feature, and did in earlier runs with a flat picture too.
+
+**Known fault: blurs are too wide sideways.** Some passes blur by steps of one pixel of their texture, given as a share of its width. With `width` such a step covers twice as much of the monitor sideways.
+
+- **Depth of field** (live, r40, inventory): a blurred light is about 57x27 pixels against 28x28 with `window`, each eye spread back to 3840 across. The dim dots behind the inventory are as wide and three to
+  four times fainter; twice the area explains half of the brightness, and one picture for each size doesn't tell whether the rest is the animation. Read in the shaders (static): `DOFBokehBlur*Pass` moves by
+  the radius in pixels (at most 64) times `blurDir0..2`, constants of the block `DOFCommon`.
+- **Glow** (live, r40, the hall's bright windows): sideways it reaches 1.7 to 1.9 times as far. 10 pixels left of the edge the brightness is 75.5 with `window`, 97.5 with `width` and 75.6 with `window`
+  again, 30 pixels left 39.0, 55.0 and 38.8. Upwards the three agree within one or two levels. Read in the shaders (static): `BloomPass`, `BloomFilterPass` and `GaussianBloom7Pass` add
+  `sampleOffsets` to the place in the picture.
+
+Dialogue, cutscenes and photo mode haven't been looked at. `eye_size=window` has none of this.
+
+**5. The lab check,** which also decides about `auto` as the default. Two launches at 3840x2160 `hsbs`, about 15 minutes together, in an instance that is down:
+
+```sh
+sha=$(sha256sum build/mod/d3d11.dll | cut -c1-12)
+tools/lab/half-check --on HOST --build $sha width     # Discovery Tour, about 9 minutes
+tools/lab/world-look --on HOST eyes head.mode=off     # a story save, about 5
+```
+
+- `width`: `window`, `width` and `window` again at Quality in one place: sizes in the log (1282x1440 to 1920x2160 expected), GPU time (10.1 ms against 12.9 is the forecast), pictures,
+  a walk, the map and the pause menu; the jitter as drawn against the jitter the upscaler is told, in pixels, with whole eyes and half ones (the height is the control); the harbour of Alexandria the same way; `half`, `auto`, 3D off and on during play, each with its sizes and the eyes' histories; Frame Generation.
+- `eyes`: the same three at the save, in the inventory with its figure (is that the main camera?) and at the torches of the buried hall (is the glow round?).
+- Both fail when the patch halves no camera while others are built (the inventory's might not be the list's first).
+- `half-check widthfsr` is a third, 4 minutes: FSR.
+- By eye, later: haze with light shafts, photo mode, a cutscene, Senu's targets.
+
 ## Not done / known issues
 
 - **Intermittent purple-white flash.** In an Alexandria capture from r36, Senu and the HUD

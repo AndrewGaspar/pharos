@@ -11,6 +11,7 @@
 #include "core/log.h"
 #include "stereo/access_set.h"
 #include "stereo/record.h"
+#include "stereo/stereo.h"
 
 namespace aco {
 
@@ -80,8 +81,10 @@ Accesses& list_for(ID3D11DeviceContext* ctx) {
 float g_aspect = 16.0f / 10.0f;
 bool screen_like(UINT w, UINT h) {
   if (w <= 2 && h <= 2) return true;
-  float a = float(w) / float(h);
-  return std::fabs(a / g_aspect - 1.0f) < 0.06f;
+  const float shape = float(w) / float(h) / g_aspect;
+  if (std::fabs(shape - 1.0f) < 0.06f) return true;
+  // The scene is drawn half as wide, the picture the game finishes is not. (Not a square: half of a 2:1 window is one too.)
+  return stereo_eye_size() == EyeSize::width && w != h && std::fabs(shape * 2 - 1.0f) < 0.06f;
 }
 
 bool usable(ID3D11Resource* r, UINT64* bytes) {

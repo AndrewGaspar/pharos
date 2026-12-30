@@ -11,6 +11,8 @@ main cameras' and the effect cameras' own copies were stale, light blocks left a
   back       teleport back to the save
   ride       only when named: calls the mount (x held) and rides; a note if the speed says it is on foot. It has not worked yet: the mount
              came to about 100 m
+  eyes       only when named, with head.mode=off: stereo.eye_size window, width and window again at the save, in the inventory and at the torches
+             of the buried hall, a picture of each: is a glow as round, a figure as slim, a beam in the same place (docs/STEREO.md)
   flat       the head window off and npc_units=1, as in the person's profile without tracking: a minute of standing, turning and walking at the save
 There is no verb for the time of day; the report has a picture of each step, so it shows which light was seen. --save changes the save.
 A counter that isn't 0 ends the launch after its step (exit 6). Rules as in tools/lab/hang-runs: a new Xid or no Present for 30 s is a hang (exit 5, and
@@ -26,6 +28,7 @@ yours and net=quiver-only, without a graphics profile; it has display=3840x2160@
 What the rule costs: the same `flat` with a build that has the old one and the window off throughout (the old rule's risky copies are
 only made with the window on): --mod build/mod-v43 --tag old flat head.mode=off
 Exit: 0 done (read report.txt), 1 trouble, 3 somebody plays, 5 a hang, 6 a counter isn't 0."""
+import hang_record
 import argparse, hashlib, json, math, os, re, shlex, shutil, subprocess, sys, threading, time
 from pathlib import Path
 here = Path(__file__).resolve().parents[2]
@@ -41,7 +44,7 @@ p.add_argument("--dry", action="store_true"); p.add_argument("words", nargs="*")
 if {"-h", "--help"} & set(sys.argv): sys.exit(__doc__)
 a = p.parse_args()
 changes, chosen = dict(w.split("=", 1) for w in a.words if "=" in w), [w for w in a.words if "=" not in w] or steps
-if set(chosen) - {"ride", *steps}: sys.exit(__doc__)
+if set(chosen) - {"ride", "eyes", *steps}: sys.exit(__doc__)
 I, out = a.instance, Path(a.out)
 os.environ.setdefault("QUIVER_SOURCE", "agent:pharos-lab")
 root = Path(os.environ.get("QUIVER_LAB_ROOT", Path.home() / "Games/quiver-lab")) / "instances" / I / "lab"
@@ -272,6 +275,7 @@ class Launch:
         self.check()
         if code: raise Stop(1, "not in the story: " + text.strip()[-300:])
         self.pause(4); self.home = self.where()
+        (self.dir / "replay.txt").write_text((r := hang_record.replay()) + "\n"); say(r)
         say(f"in the world after {time.time() - self.began:.0f} s; " + re.sub(r"\s+", " ", self.head())[:400])
     def stand(self): self.look("stand", 12)
     def turn(self): self.around("turn")
@@ -300,10 +304,30 @@ class Launch:
         self.riding = self.held("ride", 12) > 7.5
         if self.riding: self.do("key", I, "e", "--hold", 600); self.pause(3); self.shot("dismounted")
         else: self.note("on foot, by the speed: is x (held) and then e right for the mount?", True)
-    def go(self, *place): self.do("teleport", I, *place, timeout=180); self.pause(5)
+    def go(self, *place):
+        try: self.do("teleport", I, *place, "--tolerance", 3, timeout=180)
+        except Stop as e:  # the player climbs or the camera still moves by itself: once more
+            if e.code != 1: raise
+            self.pause(4); self.do("teleport", I, *place, "--tolerance", 5, timeout=180)
+        self.pause(5)
     def market(self): self.step("teleport", lambda: self.go("alexandria-port")); self.around("market")
     def hall(self):
         self.step("teleport far", lambda: self.go("siwa-buried-hall")); self.look("hall", 12); self.around("hall-turn", -5); self.held("hall-walk", 4)
+    def eyes(self):
+        def sizes(place):
+            for i, size in enumerate(("window", "width", "window")):
+                if i: self.do("set", I, f"pharos:[stereo]eye_size={size}", "--wait"); self.pause(6)  # the new size and the eyes' histories
+                before = patch(); self.look(f"{place} {i + 1} {size}", 4); after = patch()
+                halved, others = (after[k] - before[k] for k in ("halved", "other_cameras"))
+                say(f"{place} {size}: {halved} cameras halved, {others} others built")
+                if size == "width" and others and not halved: wrong.append(f"{place}: none of {others} cameras was halved")
+        wrong = []
+        def patch(): j = json.loads(self.do("call", I, "eyewidth")); return j.get("result", j)
+        if not patch().get("ready"): raise Stop(1, "this build has no eye_size=width here: see 'eye width' in the log")
+        sizes("save")
+        self.do("key", I, "i"); self.pause(3); sizes("inventory"); self.do("key", I, "Escape"); self.pause(3)
+        self.step("teleport far", lambda: self.go("siwa-buried-hall")); sizes("torches")
+        if wrong: raise Stop(1, "eye_size=width doesn't find the main camera: " + "; ".join(wrong))
     def back(self): self.step("teleport back", lambda: self.go("--", *(f"{v:.2f}" for v in self.home["player"][:3])))
     def flat(self):
         units = self.set.get("world.npc_units") or re.search(r"^npc_units=(\S+)", (mod / "pharos.ini").read_text(), re.M)[1]
@@ -321,7 +345,7 @@ class Launch:
                 try:
                     if not words: continue
                     if words[0] == "end": return
-                    if words[0] in ("ride", *steps[1:]): getattr(self, words[0])()
+                    if words[0] in ("ride", "eyes", *steps[1:]): getattr(self, words[0])()
                     elif words[0] == "look": self.look(words[1], float(words[2]))
                     elif words[0] == "set": print(lab("set", I, *(f"pharos:[{w.split('.', 1)[0]}]{w.split('.', 1)[1]}" for w in words[1:]), "--wait")[1])
                     elif words[0] in ("key", "turn", "teleport", "click", "call", "mouse"): print(lab(words[0], I, *words[1:], timeout=180)[1][-600:], flush=True)

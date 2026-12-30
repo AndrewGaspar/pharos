@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 
+#include "stereo/eye_width.h"
 #include "stereo/stereo.h"
 #include "core/quiver.h"
 #include "core/display.h"
@@ -566,6 +567,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     config_register_lab();
     shaders_register_lab();
     if constexpr (title::origins) head_camera_init();
+    if constexpr (title::origins) eye_width_init();
     if constexpr (title::origins) {
       teleport_register();
       register_rig_streaming_lab();
