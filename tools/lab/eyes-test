@@ -898,16 +898,18 @@ if [[ $what != load ]]; then
   unset EYES_STREAM
   # An automatic exposure that each eye measures and keeps for itself, with something black right before the right eye. The measure is a camera beside the left one
   # with the left one's exposure. Every run has a cut in frame 90, where the exposure begins anew.
+  # The first three pictures, which `moved` leaves out for the history's sake, count here too: what fades there is off by one level, a wrong exposure by 17 or more.
+  lit() { same "$1" "$2" 3 && PIXELS=1500 LEVELS=1 same "$1" "$2" 0 3; }
   export EYES_EXPOSURE=1; rules=("$main" "$eye" "watch exposure $(number expose) u4/space0,u1/space0,u2/space0")
   run expose-plain none picture 200 0 eye
   run expose-beside none picture 200 0.1 eye
   run expose-off 'stereo=1 from_start=1 distance=0.1 exposure_check=30' picture 200 0 eye
-  same expose-off expose-beside 1 && bad "nobody notices that each eye has an exposure of its own"
+  same expose-off expose-beside 3 && bad "nobody notices that each eye has an exposure of its own"
   said expose-off 'the exposure: .* the right eye is [0-9.]* % brighter' || bad "the check doesn't see that the eyes' exposures differ"
   run expose-still 'stereo=1 from_start=1 distance=0 share=exposure' picture 200 0 eye
   [[ $(left expose-still) == "$(left expose-plain)" ]] && all_equal expose-still 190 || bad "one exposure for both eyes changes something at distance 0"
   run expose 'stereo=1 from_start=1 distance=0.1 share=exposure exposure_check=30 report=50' picture 200 0 eye
-  same expose expose-beside || bad "the right eye doesn't have the left one's exposure"
+  lit expose expose-beside || bad "the right eye doesn't have the left one's exposure"
   [[ $(left expose) == "$(left expose-off)" ]] || bad "one exposure for both eyes changes the left one's picture"
   said expose 'the exposure: .* the same in both eyes' && ! said expose 'the exposure: .* the right eye is' || bad "the eyes' exposures differ although they are shared, or the check didn't run"
   said expose 'exposure: decided once for both eyes in .* copies of 52 bytes' && ! said expose 'runs for both eyes\|no longer shared' || bad "the log doesn't say how often the exposure is shared"
@@ -918,23 +920,23 @@ if [[ $what != load ]]; then
     EYES_EXPOSURE=$n run expose-off$n 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
     EYES_EXPOSURE=$n run expose$n 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 200 0 eye
     unset EYES_RESIZE
-    same expose-off$n expose-beside$n 1 && bad "nobody notices that each eye has an exposure of its own, form $n"
-    same expose$n expose-beside$n || bad "the right eye doesn't have the left one's exposure, form $n"
+    same expose-off$n expose-beside$n 3 && bad "nobody notices that each eye has an exposure of its own, form $n"
+    lit expose$n expose-beside$n || bad "the right eye doesn't have the left one's exposure, form $n"
     [[ $(left expose$n) == "$(left expose-off$n)" ]] || bad "one exposure for both eyes changes the left one's picture, form $n"
   done
   # Switched while the game runs. On: right at once, it doesn't glide there. Off: each eye goes its own way again.
   EYES_SCRIPT='100:share=exposure 150:share=' run expose-tried 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
-  same expose-tried expose-beside 1 4 && bad "the exposure was shared before it should"
+  same expose-tried expose-beside 3 2 && bad "the exposure was shared before it should"
   same expose-tried expose-beside 5 2 || bad "the exposure can't be shared while it runs, or the right eye only glides there"
   same expose-tried expose-beside 9 && bad "the exposure stays shared after it was switched off"
   if [[ $GPU == software ]]; then
     EYES_EXPOSURE=2 run expose-narrow 'stereo=1 from_start=1 distance=0.1 share=exposure fault=narrow' picture 200 0 eye
-    same expose-narrow expose-beside2 || bad "the exposure in a room that has to grow within a list"
+    lit expose-narrow expose-beside2 || bad "the exposure in a room that has to grow within a list"
     (( $(grep -c 'on the card to share what runs once (exposure)' "$work/expose-narrow/anvil12-eyes.log") >= 2 )) || bad "the case with an exposure's room that has to grow doesn't have one"
     # The texture behind a buffer of 32 bytes: its place in the room, a multiple of 256, has to move on to one of 512.
     rules=("$main" "$eye" "watch exposure $(number expose) u1/space0,u4/space0,u2/space0")
     EYES_EXPOSURE=2 run expose-moved 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 200 0 eye
-    same expose-moved expose-beside2 || bad "the exposure's texture between its buffers"
+    lit expose-moved expose-beside2 || bad "the exposure's texture between its buffers"
     EYES_EXPOSURE=2 gpu_validated run expose-moved-validated 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 60 0 eye || bad "the validated run with the exposure's texture between its buffers"
     rules=("$main" "$eye" "watch exposure $(number expose) u4/space0,u1/space0,u2/space0")
     # A texture that isn't what the base can hand over: the pass runs for each eye, as if nothing were asked for, and the log says so.
