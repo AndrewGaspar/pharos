@@ -773,6 +773,9 @@ if [[ $what != load ]]; then
   all_equal dlss-still 100 && bad "the right eye's history begins anew with 3D, so the first pictures should differ a little"
   LEVELS=64 same dlss-still dlss-plain 5 || bad "with DLSS the eyes differ although they stand in the same place"
   EYES_SCRIPT='100:save=1' run dlss 'stereo=1 after=40 distance=0.1 dlss=1' picture 200 0 eye
+  # The game leaves the name of a texture there that is gone. Up to dev.8's cure of the records it would have been touched, had its record gone.
+  EYES_NAME_GONE=1 run dlss-gone 'stereo=1 after=40 distance=0.1 dlss=1' picture 200 0 eye
+  [[ $(left dlss-gone) == "$(left dlss)" ]] && same dlss-gone dlss || bad "a texture that DLSS's parameters name, and that is gone, changes the pictures"
   # The left eye's flare hangs on both eyes, so it is compared with the same distance and no DLSS of the right eye's own.
   run dlss-without 'stereo=1 after=40 distance=0.1' picture 200 0 eye
   [[ $(left dlss) == "$(left dlss-without)" ]] || bad "at a distance the right eye's DLSS changes the left eye"

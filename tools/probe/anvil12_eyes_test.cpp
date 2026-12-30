@@ -1309,6 +1309,10 @@ int picture(UINT frames, double stand, const char* file) {
         p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, W), p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, H);
       }
       p.set(NVSDK_NGX_Parameter_Color, colour.Get()), p.set(NVSDK_NGX_Parameter_MotionVectors, moves), p.set(NVSDK_NGX_Parameter_Output, upscaled.Get());
+      if (getenv("EYES_NAME_GONE")) {  // the game left a texture's name there that is gone: whoever touches it ends here
+        static void* const nothing = VirtualAlloc(nullptr, 65536, MEM_RESERVE, PAGE_NOACCESS);
+        p.set(NVSDK_NGX_Parameter_TransparencyMask, static_cast<ID3D12Resource*>(nothing));
+      }
       const int fresh_start = frame == upscales_from || anew;
       p.set(NVSDK_NGX_Parameter_Reset, fresh_start);
       if (NVSDK_NGX_FAILED(evaluate_dlss(l, dlss, p.get(), nullptr))) printf("FAILED: DLSS\n"), give_up();

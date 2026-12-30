@@ -899,8 +899,9 @@ Up to dev.7 our records of the game's objects were found by address, also after 
 | Queues, swapchains | safe: a queue's entry goes with it, a swapchain's is replaced when one is made |
 | DLSS features | safe: the entry goes when the game releases the feature |
 | Buffers by GPU address | safe: taken out at the end, the newest wins (tested before) |
+| Which memory was looked at (`Watch::seen`), the particle draws' barriers (`touched`), the motion texture of a record | safe: pointers are only compared, never followed |
 
-DLSS's parameters can still name a texture that the game has released. Such names are only looked up now, never touched (`twin_if_known`).
+DLSS's parameters can still name a texture that the game has released. Such names are only looked up now, never touched (`twin_if_known`). In the ray tracing build the texture that an aliasing barrier names as the one before is treated the same way.
 
 **Also in dev.8, for an older hole:** a resource that ended while 3D was being switched on was marked as gone only after the switch. Until then the switch could make a view of a texture whose image was already destroyed, which might crash the driver. It's now marked before the wait. This comes from reading our code and vkd3d-proton's. No run has shown it, and no test covers the moved line, because it depends on timing. A very short moment remains between the end of the image and our mark.
 

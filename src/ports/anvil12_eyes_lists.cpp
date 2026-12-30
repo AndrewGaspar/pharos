@@ -111,7 +111,7 @@ UINT parts_of(DXGI_FORMAT f) {  // depth and stencil are parts of their own
 List* list_of(const void* list) {
   thread_local const void* last{};
   thread_local List* found{};
-  if (list == last && found->left == list) return found;  // else that one is gone, and another list lies there
+  if (found && list == last && found->left == list) return found;  // else that one is gone, and another list lies there
   auto* l = g_lists.find(list);
   if (l) last = list, found = l;
   return l;
@@ -384,9 +384,10 @@ void barriers(List& l, UINT n, const D3D12_RESOURCE_BARRIER* b) {
   for (UINT i = 0; i < n; ++i) {
     auto x = b[i];
     ID3D12Resource **a{}, **c{};
+    if (x.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) x.Aliasing.pResourceBefore = twin_if_known(x.Aliasing.pResourceBefore);  // may be gone. Null: any
     if (x.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) a = &x.Transition.pResource;
     if (x.Type == D3D12_RESOURCE_BARRIER_TYPE_UAV) a = &x.UAV.pResource;
-    if (x.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) a = &x.Aliasing.pResourceBefore, c = &x.Aliasing.pResourceAfter;
+    if (x.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) c = &x.Aliasing.pResourceAfter;
     bool mine = true;  // the state of a shared resource has changed already
     for (auto** r : {a, c})
       if (r && *r) mine = (*r = twin_of(*r)) && mine;
