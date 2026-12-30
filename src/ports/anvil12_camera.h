@@ -27,6 +27,7 @@ struct Main {
   bool known{};
   // Of the main projection: clip x = across * view x; clip z = deep * view z + near_by, with clip w = -view z.
   double across{}, deep{}, near_by{};
+  double tall{};  // clip y = tall * view y
 };
 // How far apart two positions, or two axes, can be and still count as the same: what 32 bits leave.
 double slack(const Vec& eye);

@@ -114,18 +114,6 @@ bool open_converter() {
   const D3D12_DESCRIPTOR_HEAP_DESC h{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, turns * views, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
   return (c.root = compute_root(2, 2, sizeof(Constants) / 4)) && (c.state = compute_pipeline(convert_code, "motion and depth", c.root.Get())) && SUCCEEDED(real<&D::CreateDescriptorHeap>(dev, &h, IID_PPV_ARGS(&c.heap)));
 }
-DXGI_FORMAT read_as(DXGI_FORMAT f) {  // depth and motion textures are often made without a type
-  switch (f) {
-    case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_D32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
-    case DXGI_FORMAT_R32G8X24_TYPELESS: case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
-    case DXGI_FORMAT_R24G8_TYPELESS: case DXGI_FORMAT_D24_UNORM_S8_UINT: return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
-    case DXGI_FORMAT_R16_TYPELESS: case DXGI_FORMAT_D16_UNORM: return DXGI_FORMAT_R16_UNORM;
-    case DXGI_FORMAT_R16G16_TYPELESS: return DXGI_FORMAT_R16G16_FLOAT;
-    case DXGI_FORMAT_R32G32_TYPELESS: return DXGI_FORMAT_R32G32_FLOAT;
-    case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
-    default: return f;
-  }
-}
 bool passed(ID3D12Fence* fence, UINT64 value) {
   const UINT64 now = fence ? fence->GetCompletedValue() : 0;
   return value && now != ~0ull && now >= value;

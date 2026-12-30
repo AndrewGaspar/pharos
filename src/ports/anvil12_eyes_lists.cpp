@@ -1387,6 +1387,10 @@ void sends_turn(L* left, const std::shared_ptr<std::atomic<bool>>& sent) {
   if (auto* l = list_of(left)) l->turns.push_back(sent);
 }
 unsigned moves_changed() { return g_moves_changed; }
+camera::Main main_camera() {
+  std::lock_guard guard(g_submitting);
+  return g_camera;
+}
 int screen_shift(UINT width) {
   const double metres = convergence();
   return metres > 0 ? int(std::lround(g_across * g_apart / metres * width / 4)) : 0;

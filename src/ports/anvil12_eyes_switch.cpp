@@ -13,6 +13,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <utility>
 
 #include "core/kept.h"
@@ -725,12 +726,18 @@ unsigned g_again_at{};
 void follow() {
   auto want = published();
   const auto now = moving();
-  if (want == now || g_frame < g_again_at) return;
+  std::optional<ClosedGate> gate;
+  bool idle{};
+  want.distance = comfort::limited(want.distance, g_set.submit, [&] {
+    gate.emplace();
+    return idle = all_idle(100);
+  });
+  if (want == now || (g_frame < g_again_at && !idle)) return;
   if (g_set.fault == Settings::torn && want.distance != now.distance) want.groups = now.groups;
   g_moved_at = g_frame;
   if (!g_set.submit) return move_by(want);
-  ClosedGate gate;
-  if (g_set.fault != Settings::early && !all_idle(100)) return void(g_again_at = g_frame + 16);
+  if (!gate) gate.emplace();
+  if (g_set.fault != Settings::early && !idle && !all_idle(100)) return void(g_again_at = g_frame + 16);
   move_by(want);
 }
 thread_local int t_presenting{};
@@ -867,6 +874,7 @@ void read_settings(bool first) {
     const auto own = text(key);
     return own.empty() ? option(key, fallback) : own;
   };
+  comfort::want(atof(option(L"max_crossed").c_str()));
   g_wish.convergence = std::max(0., atof(either(L"convergence").c_str()));
   const auto how = either(L"show", mode.empty() ? L"left" : L"sbs");
   g_wish.show = how == "right" ? right_eye : how == "middles" ? middles : how == "sbs" || how == "diff" ? side_by_side : left_eye;

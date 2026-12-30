@@ -287,6 +287,7 @@ class Alone {
 ID3D12GraphicsCommandList* second_of(ID3D12GraphicsCommandList* list);  // nullptr: none, or the right eye's lists aren't submitted now
 void sends(ID3D12GraphicsCommandList* list, const std::shared_ptr<std::atomic<bool>>& sent);  // set when its second list is submitted
 void sends_turn(ID3D12GraphicsCommandList* list, const std::shared_ptr<std::atomic<bool>>& sent);  // when it is, with its second one or without
+camera::Main main_camera();   // of the last submission
 unsigned moves_changed();      // how often distance or groups have changed
 int screen_shift(UINT width);  // pixels, for each eye
 
@@ -486,6 +487,11 @@ void other_code_drew();  // DLSS on NVIDIA cards records past the list's own met
 void forget_blocks();
 bool no_list_open();     // for both eyes: anvil12_eyes_lists.cpp
 bool switched_on();
+namespace comfort {  // less 3D in close-ups and with long lenses: anvil12_eyes_comfort.cpp
+void want(double percent);  // stereo.max_crossed
+void look(ID3D12GraphicsCommandList* left, const NVSDK_NGX_Parameter* params, bool reset);
+double limited(double wanted, bool in_use, const std::function<bool()>& idle);
+}  // namespace comfort
 double convergence();  // metres to the screen; 0: the eyes look in parallel, and the horizon lies on it
 void read_settings(bool first);
 void watch(ID3D12Object* object, void (*gone)(void*), void* record);  // when the object ends
