@@ -1328,3 +1328,65 @@ Mirage is not part of this plan. It is close to Valhalla, so Bifrost's existing 
 - In Shadows: whether indirect arguments hold addresses, and which list interfaces are used. Resynced used `WriteBufferImmediate` (534 times) and
   mesh shaders, which Bifrost doesn't mirror, and mapped tiles before the captured frame.
 - How Shadows' protection reacts to a proxy and hooks on Direct3D objects. Resynced's accepted them (live, its runs r4 and r5).
+
+## Markers at their target's depth (Resynced): what draws them, and the plan
+
+*Not built.* The person sees it in play (dev.8): the quest markers float at the screen's distance. *Measured* in a picture of both eyes, 1920 pixels
+per eye: both markers of one target have 0.00 and 0.02 pixels between the eyes, the compass 0.00, the rock behind them 15.1, a fort 14.9, the sail in front 12.2.
+So the markers stand in front of ropes and sails that are nearer than their target.
+
+### How the interface is drawn
+
+- **One picture, one kind of draw** (*captured,* 15 frames of r5, r11, l1 and three pairs). After DLSS the interface goes into a picture of its own at the display's size, with
+  its own depth, and `ComposeUICompute` lays that over the scene. All of it is two to four `ExecuteIndirect` calls with one pipeline (`PhoenixVS`, `PhoenixPSSoftMasks`): 17 and
+  8 indexed draws in seven frames, 1 and 1 in six, and 2, 2, 11 and 106 in r11's frames 6 and 7 (7 is photo mode). A picture taken beside a frame with 17 and 8 shows no HUD at all (third pair), so the number of draws says nothing about what is seen.
+- **No camera, no distance** (*static,* the shader's code). A vertex has a flat place (x, y), a colour, a place in the texture and the number of its element. The place is multiplied
+  by rows 0, 1 and 3 of a small block (`b0/space3`, 148 bytes) that all draws of one call share. The main camera's block is bound, but the shader doesn't read it. So the game has worked out on the CPU
+  where a marker lies on the screen, and **neither the true distance nor a plane near the camera reaches the GPU.** Mirage (2.5 m) and Origins (2.3 m) have such a plane.
+- **What an element is** (*static*): the pixel shader takes five rows of a list (`t0/space3`, from the block's row 8.y + 5 × the element's number): texture, mask, effects. No distance either, as far as
+  the shader reads it.
+- **Where the vertices come from** (*captured*): a buffer on the card, 68 bytes a vertex (inferred from the sizes), 11 to 13 KB for each of the two calls in the world. When something in it changes, the game makes a new one and
+  fills it from memory that the CPU can read (seen in r11's frame 6 and once in the first pair).
+- **Not known:** which of the two calls holds the markers, whether their two matrices differ, and how one element differs from another in the list. No capture has a marker in view together with these buffers' contents.
+  Names, health bars, prompts and the pistol's reticle very probably go the same way (inferred: between DLSS and `ComposeUICompute` the third pair's frame has nothing else but passes over the scene: two with 4 vertices and four with 24,576).
+  The four small quads after it stay unidentified.
+
+### Design
+
+1. **Own vertices for each eye instead of a moved viewport.** Mirage has a draw for each icon; here one call holds many elements. But every vertex names its element, and the buffer is small. So the mod keeps
+   what the game copies into it, and gives each eye's list a buffer of its own, with the marker's vertices moved sideways. The calls themselves stay as they are. It needs no shader and no knowledge of the indirect
+   arguments, and fading works too, through the vertices' colour. Both eyes need it: the scene is moved in each by half the shift for the screen's distance, the interface isn't.
+   - A soft mask is asked at the flat place too, so a masked element would be cut a few pixels off. Whether markers have one, the recording must show.
+   - Only if the block's matrix is flat (no x or y in row w). Else that call stays as it is.
+2. **Which elements.** The game doesn't say, so by how they move: an element belongs to the world if it stays on a fixed place in the world while the camera turns, and not on the screen. The decision is kept for that kind of element
+   (texture and size) until something speaks against it. Two traps:
+   - *The compass:* its marks also move when the camera turns sideways, by another measure, and never up and down.
+   - *What moves by itself:* ships, people and their health bars don't stay in place. They need a wide limit, or their icon's texture.
+   
+   Before the first turn an unknown element stays flat, as today.
+3. **One depth for what belongs together.** Two markers of one target stand one above the other, with a distance or a name beside them. Elements of the world on one upright line and close together share the depth of the lowest. The
+   whole text goes with its icon, never a letter alone (docs/STEREO.md, "Predator Bow and tracked markers").
+4. **The depth** comes from the scene, as in Mirage: strips of DLSS's depth picture for each eye, read a few frames later, kept as a place in the world. Mirage's arithmetic for it (`fanous-markers`) should fit; the ray goes through the marker's place on the screen
+   instead of through its plane. Nearer counts at once, farther glides, and both eyes share one history. The sky counts as far away: a marker over it belongs to infinity, not to the screen.
+5. **At the edge of the screen** a marker stays flat, and the shift fades out towards it.
+6. **The reticle** lies in the middle and never moves, so the rule in 2 can't find it. It takes the depth at the centre while aiming; how aiming is recognised is open (the narrower field of view is a candidate).
+
+**When something hides the target: `stereo.markers`,** the shared option, live:
+
+| Value | The marker |
+|---|---|
+| `off` | at the screen's distance, as the game draws it |
+| `front` | at the target, but in front of what hides it (the rule of our other ports) |
+| `through` | stays at the target's own depth and fades while something hides it (the person's idea for CONTROL) |
+
+`through` needs the true distance, and the picture has only what is in front. For a target that stands still it can be found from two places of the camera, or remembered from when it was in view. Until then the marker behaves as with `front`. Ropes and masts are the
+common case here: they pass in front of a far target for moments. With `front` they would pull the marker to and fro, so for something this thin the farthest depth within a few pixels around the marker should count; that also is a test for both values.
+
+The game's own icon controllers would give the true place, as in Origins, but they are found in the executable. That comes last, and only outside protected code.
+
+### What is missing
+
+1. **At the dock** (dev.9, no new DLL): the two matrices (`look 3 148 0` for `PhoenixVS`), and pairs standing, turned sideways, turned up or down, after some steps, and with the marker at the screen's edge.
+2. **Then lab code:** for about 120 frames in a row, while the camera turns, tilts and walks: the main camera, each call's matrix, and for each element its corners, colour and five rows of the list. All of it can be read on the CPU when the game copies it, so no
+   copy on the card is needed. With that, rule 2 can be tried on the laptop, as Origins' rules are with `marker-look`.
+3. A health bar, a name, a prompt and the reticle in such a recording. The benchmark in Havana very probably has none of them.
