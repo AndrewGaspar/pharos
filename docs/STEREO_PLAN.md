@@ -1645,10 +1645,19 @@ At 26936 and 27696, with the lens at 1.55, the 65 mm came back. The two values o
 | | mast | +88 | +27 |
 
 - **The depth of the whole shot shrinks as calculated,** to about 0.39 and 0.31 of what it was. In the pairs looked at, the picture is whole in both eyes.
-- **Nothing measured here needed the limit of 3 %.** Without it the measured things came out by at most 0.9 to 1.0 % (the gun's edge: -37 pixels). The long lens alone made these shots flatter: it holds the background back, not the near things.
+- **These two shots didn't need the limit of 3 %.** Without it the measured things came out by at most 0.9 to 1.0 % (the gun's edge: -37 pixels). The long lens alone made them flatter: it holds the background back, not the near things.
   Whether the flatter picture is the more pleasant one is for the person to say; nobody has looked at it on the display yet.
-- *Not seen:* a close-up in which something near really comes out by more than 3 %. The near rule set one frame, in the black picture. In play it still doesn't act.
-- The offsets come from matching small places by likeness (0.89 to 1.00 for those in the table), not from the game's depth.
+- **The shot between them did need it, and didn't get it.** A man on hands and knees right before the camera, lens 1.55: rule 2 acts only above 1.75, so the eyes stay 65 mm apart. *Measured,* windows of 200 to 420 pixels:
+
+| | Limit 0 (frame 38112) | Limit 3 (frame 27216) |
+|---|---|---|
+| Forearm | -220 to -222, **5.7 to 5.8 %** out | -202 to -204, **5.3 %** (likeness only 0.60 to 0.79) |
+| Hand | -179 to -181, 4.7 % (likeness 0.71 to 0.84) | -181 to -187, 4.7 to 4.9 % (0.77 to 0.79) |
+| Deck's grating | -225 to -237, 5.9 to 6.2 % | not in the picture |
+
+  So with `max_crossed=3` a cutscene can still come out by nearly 6 %, if its lens is about as long as play's. *Open:* near things would have to count at a cut to a shorter lens too, without taking depth from play.
+- The near rule set one frame of this scene, in the black picture. A long-lens close-up in which it really acts hasn't been seen yet. In play it still doesn't act.
+- The offsets come from matching small places by likeness (0.89 to 1.00 for those in the first table), not from the game's depth.
 
 ### Flat while the lens changes (found 30 December, dev.8 to dev.10's first build)
 
