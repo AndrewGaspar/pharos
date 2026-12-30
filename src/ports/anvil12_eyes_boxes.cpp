@@ -11,10 +11,12 @@
 //    same goes for boxes that an earlier list has copied: nobody follows what happened to them since, so they count as not known.
 //
 // The boxes are read when the list is submitted: until then the game may still write them.
+// All three look while 3D is off too, so that it doesn't come on to be switched off again. What a load does wrong passes with it: anvil12_eyes_switch.cpp.
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <utility>
 
 #include "core/log.h"
 #include "ports/anvil12_eyes_hook.h"
@@ -37,20 +39,24 @@ struct Tally {  // for the log: without a refusal it has to show that anything w
   UINT same{}, along{}, against{}, twins{};  // of the last comparison
   double way{};
   bool placed{};  // the first build's places are in the log
+  UINT passes{}, repeated{};
+  unsigned since{};
 };
 std::mutex g_lock;
 std::map<UINT64, Seen> g_seen;  // by the structure that is built from them; g_lock
 Tally g_tally;                  // g_lock
+camera::Main g_eye;             // g_lock
 bool numbers(const Box& b) { return std::isfinite(b.at[0]) && std::isfinite(b.at[1]) && std::isfinite(b.at[2]); }
 constexpr double least = .05;  // metres that the camera has to have moved before it says anything
 // Boxes around the camera: what stands still in the world moves by -e there, and what rides along with the camera, as a ship under it, doesn't move.
 // Boxes at places in the world: what stands still doesn't move, and the ship moves by +e. So -e speaks for the one, +e for the other, and rest for neither.
-bool moves_along(Seen& seen, std::vector<Box>&& now, const camera::Main& camera) {
-  if (!camera.known) return false;
-  if (seen.boxes.empty()) return seen.eye = camera.eye, seen.boxes = std::move(now), false;
+enum class Told { nothing, world, once, twice };  // they lie in the world; they have moved with the camera
+Told moves_along(Seen& seen, std::vector<Box>&& now, const camera::Main& camera) {
+  if (!camera.known) return Told::nothing;
+  if (seen.boxes.empty()) return seen.eye = camera.eye, seen.boxes = std::move(now), Told::nothing;
   const double e[3] = {camera.eye[0] - seen.eye[0], camera.eye[1] - seen.eye[1], camera.eye[2] - seen.eye[2]};
   const double way = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
-  if (!(way >= least)) return false;
+  if (!(way >= least)) return Told::nothing;
   // Matched by what they are, not by their place in the list: one more at its front would shift all. Only what is there once in both lists: of twins
   // nobody knows which is which.
   struct Pair {
@@ -74,7 +80,7 @@ bool moves_along(Seen& seen, std::vector<Box>&& now, const camera::Main& camera)
   seen.along = along >= 2 && along > against && along * 10 >= same ? seen.along + 1 : 0;
   ++g_tally.compared, g_tally.same = same, g_tally.along = along, g_tally.against = against, g_tally.twins = twins, g_tally.way = way;
   seen.eye = camera.eye, seen.boxes = std::move(now);
-  return seen.along >= 2;
+  return seen.along ? seen.along >= 2 ? Told::twice : Told::once : same >= 2 ? Told::world : Told::nothing;
 }
 void say_places(const std::vector<Box>& boxes, const camera::Main& camera) {
   if (g_tally.placed || !camera.known) return;
@@ -88,7 +94,7 @@ void say_places(const std::vector<Box>& boxes, const camera::Main& camera) {
 }
 }  // namespace
 
-void begin(Items& items) { items.copies.clear(), items.built.clear(), items.works = items.drawn = items.copied = 0, items.world = false; }
+void begin(Items& items) { items.copies.clear(), items.built.clear(), items.works = items.drawn = items.copied = items.passes = items.repeated = 0, items.world = false; }
 void copied(Items& items, ID3D12Resource* to, UINT64 a, ID3D12Resource* from, UINT64 b, UINT64 n) {
   auto* f = res_of(from);
   const bool cpu = f && f->upload;  // a copy from elsewhere counts too: it may cover what the CPU has written
@@ -124,8 +130,9 @@ void built(Items& items, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DES
 }
 Finding check(const Items& items) {
   if (items.built.empty()) return {fine, nullptr};
-  const auto camera = main_camera();
   std::lock_guard guard(g_lock);
+  const auto& camera = g_eye;
+  Finding all{fine, nullptr};
   for (const auto& b : items.built) {
     static std::vector<D3D12_RAYTRACING_INSTANCE_DESC> raw;
     ++g_tally.builds;
@@ -136,18 +143,32 @@ Finding check(const Items& items) {
     for (UINT i = 0; i < b.count; ++i) now[i] = {{raw[i].Transform[0][3], raw[i].Transform[1][3], raw[i].Transform[2][3]}, raw[i].AccelerationStructure, raw[i].InstanceID};
     say_places(now, camera);
     if (g_seen.size() >= 16 && !g_seen.contains(b.to)) g_seen.clear();
-    if (moves_along(g_seen[b.to], std::move(now), camera)) return {around, nullptr};
+    const auto told = moves_along(g_seen[b.to], std::move(now), camera);
+    if (told == Told::twice) return {around, nullptr};
+    ++all.builds, all.compared += told == Told::world;
   }
-  return {fine, nullptr};
+  return all;
 }
-void report() {
+void camera(const camera::Main& main) {
   std::lock_guard guard(g_lock);
+  if (main.known) g_eye = main;
+}
+void traced(UINT passes, UINT repeated) {
+  std::lock_guard guard(g_lock);
+  g_tally.passes += passes, g_tally.repeated += repeated;
+}
+void report(unsigned frame) {
+  std::lock_guard guard(g_lock);
+  if (frame - g_tally.since < g_set.report) return;
+  const unsigned frames = frame - std::exchange(g_tally.since, frame);
+  if (g_tally.passes) ACO_LOG("eyes: rays: in %u frames the card has got %u passes that trace, and %u for the right eye", frames, g_tally.passes, g_tally.repeated);
+  g_tally.passes = g_tally.repeated = 0;
   if (!g_tally.builds) return;
   ACO_LOG("eyes: rays: %u builds, %u comparisons; in the last one the camera had moved %.2f m, and of %u boxes known before %u had moved against it by as much, %u with it; %u left out as twins", g_tally.builds,
           g_tally.compared, g_tally.way, g_tally.same, g_tally.along, g_tally.against, g_tally.twins);
   g_tally.builds = g_tally.compared = 0;
 }
-// The log says of a refusal whether a world was drawn at the time: without one it came from a loading screen or a menu.
+// Whether a world was drawn when something was refused: without one it came from a loading screen or a menu, and may pass (rays_unfit).
 struct Drawn {
   unsigned frame{};
   UINT now{}, before{};
@@ -165,6 +186,7 @@ UINT drawn(unsigned frame) {
 }
 void forget() {
   std::lock_guard guard(g_lock);
-  g_seen.clear(), g_tally = {};
+  const Tally kept{.passes = g_tally.passes, .repeated = g_tally.repeated, .since = g_tally.since};
+  g_seen.clear(), g_tally = kept, g_eye = {};
 }
 }  // namespace anvil12::eyes::boxes

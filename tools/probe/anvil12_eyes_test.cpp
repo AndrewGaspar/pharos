@@ -836,6 +836,14 @@ int picture(UINT frames, double stand, const char* file) {
       dev->CreateRenderTargetView(solid_targets[i - 1].Get(), nullptr, solid_views[i]);
     }
   }
+  // EYES_WRONG=A-B: what EYES_BOXES and EYES_REBUILD do wrong they do only from frame A until B (0: to the end). EYES_WORLD=N: with EYES_SOLIDS there is a
+  // load until frame N, which draws nothing into the G-buffer, or with EYES_FIGURE=1 two things. From then on it is ten. EYES_AGAIN=K: both begin anew every K frames.
+  UINT wrong_from = 0, wrong_end = 0;
+  if (const char* w = getenv("EYES_WRONG")) sscanf(w, "%u-%u", &wrong_from, &wrong_end);
+  const UINT again_every = getenv("EYES_AGAIN") ? UINT(atoi(getenv("EYES_AGAIN"))) : ~0u;
+  const auto wrong = [=](UINT n) { return n %= again_every, n >= wrong_from && (!wrong_end || n < wrong_end); };
+  const UINT world_from = getenv("EYES_WORLD") ? UINT(atoi(getenv("EYES_WORLD"))) : 0;
+  const UINT load_draws = getenv("EYES_FIGURE") ? 2 : 0;
   // EYES_LAMPS=1: lamps whose places and shadow matrices the CPU writes relative to the camera, and copies bring to the GPU, with the sizes and in the
   // order of Resynced's. 2: a second such pair, as with ray tracing, for the lights of what the rays meet, and the block of constants from which a pass works
   // out where they reach. 3: one record holds what is no place.
@@ -1398,7 +1406,7 @@ int picture(UINT frames, double stand, const char* file) {
     const auto here = camera_at(frame).now, there = here.beside(stand);
     float own[32 * 4]{};
     // Read far behind the rows that move.
-    own[121] = boxes == 1 || boxes == 5;  // what the rays meet lies around the eye
+    own[121] = (boxes == 1 || boxes == 5) && wrong(frame);  // what the rays meet lies around the eye
     own[120] = frozen ? .5f : float(frame % 5) / 4, reinterpret_cast<float*>(mapped + at)[1200] = frozen ? .5f : float(frame % 3) / 2;
     const UINT loops = frozen ? 40 : 40 + frame % 7;
     own[124] = 1;  // brightness, for `compose`
@@ -1602,17 +1610,17 @@ int picture(UINT frames, double stand, const char* file) {
         D3D12_RAYTRACING_INSTANCE_DESC thing{{{o.size, 0, 0, o.at[0] + (frozen ? 0 : .1f * float(frame / 16 % 3))}, {0, 1, 0, o.at[1]}, {0, 0, o.size, o.at[2]}}, std::min(k, 4u), 0xff, 0, 0, low->GetGPUVirtualAddress()};
         const auto first = camera_at(0).now;
         const bool rides = boxes >= 5 && k % 2;
-        for (int i = 0; i < 3 && (boxes == 1 || boxes >= 5); ++i) thing.Transform[i][3] = float(o.at[i] + (rides ? eye[i] - first.eye[i] : 0) - (boxes == 6 ? 0 : eye[i]));
+        for (int i = 0; i < 3 && (boxes == 1 || boxes >= 5) && wrong(frame); ++i) thing.Transform[i][3] = float(o.at[i] + (rides ? eye[i] - first.eye[i] : 0) - (boxes == 6 ? 0 : eye[i]));
         memcpy(mapped + things_at + (boxes >= 5 ? (k + frame) % things : k) * sizeof(thing), &thing, sizeof(thing));
       }
       l->CopyBufferRegion(instances.Get(), 0, upload.Get(), things_at, things_size);
-      if (boxes == 4) {
+      if (boxes == 4 && wrong(frame)) {
         change(l, instances.Get(), to, D3D12_RESOURCE_STATE_COPY_SOURCE);
         l->CopyBufferRegion(boxes_beside.Get(), 0, instances.Get(), 0, things_size);
         change(l, instances.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, to), change(l, boxes_beside.Get(), to, D3D12_RESOURCE_STATE_COPY_SOURCE);
         l->CopyBufferRegion(instances.Get(), 0, boxes_beside.Get(), 0, things_size);
         change(l, boxes_beside.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, to);
-      } else if (boxes == 2 || boxes == 3) {
+      } else if ((boxes == 2 || boxes == 3) && wrong(frame)) {
         const UINT64 low_at = low->GetGPUVirtualAddress();
         const UINT c[4] = {boxes, 0, UINT(low_at), UINT(low_at >> 32)};
         change(l, instances.Get(), to, uav);
@@ -1724,7 +1732,7 @@ int picture(UINT frames, double stand, const char* file) {
       done_writing(l, world.Get());
       change(l, instances.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, to);
     };
-    const int again = traces && frame >= 20 && (frame % 5 == 0 || rebuilds == 3) ? rebuilds : 0;
+    const int again = traces && wrong(frame) && frame >= 20 && (frame % 5 == 0 || rebuilds == 3) ? rebuilds : 0;
     if (again == 1 || again == 3) build_again();
     put(image[1].Get(), show_table2, 200);
     if (has_interface) {
@@ -1739,7 +1747,9 @@ int picture(UINT frames, double stand, const char* file) {
       l->OMSetRenderTargets(5, solid_views, FALSE, nullptr);
       l->RSSetViewports(1, &whole);
       l->SetPipelineState(solid_thing.Get());
-      for (UINT i = 0; i < 2; ++i) l->SetGraphicsRootDescriptorTable(0, shown(base + solid_table + i)), l->SetGraphicsRoot32BitConstant(1, i, 0), l->DrawInstanced(4, 1, 0, 0);
+      const UINT calls = !world_from ? 2 : frame % again_every >= world_from ? 10 : load_draws;
+      for (UINT k = 0; k < calls; ++k)
+        if (const UINT i = k % 2; true) l->SetGraphicsRootDescriptorTable(0, shown(base + solid_table + i)), l->SetGraphicsRoot32BitConstant(1, i, 0), l->DrawInstanced(4, 1, 0, 0);
       l->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
     }
     if (more) {

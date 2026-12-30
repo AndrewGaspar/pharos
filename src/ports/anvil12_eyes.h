@@ -398,6 +398,7 @@ struct Items {                              // of a list
   UINT works{};  // passes so far that may write anything
   bool world{};  // draws into the G-buffer, so into the world
   UINT drawn{};  // that often so far
+  UINT passes{}, repeated{};  // that trace rays, on the game's list and on the right eye's
 };
 void begin(Items& items);
 void copied(Items& items, ID3D12Resource* to, UINT64 a, ID3D12Resource* from, UINT64 b, UINT64 n);
@@ -405,9 +406,12 @@ void built(Items& items, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DES
 struct Finding {
   Why why;
   const char* detail;  // or null
+  UINT builds{}, compared{};  // if it is fine: how many were looked at, and how many of them were compared and lie at places in the world
 };
 Finding check(const Items& items);       // when it is submitted
-void report();
+void camera(const camera::Main& main);  // of the last submission, 3D or not: what moves is measured by it
+void traced(UINT passes, UINT repeated);  // that the card has got now, of the game's lists and of the right eye's
+void report(unsigned frame);             // to the log, every `report` frames
 void drew(unsigned frame, UINT calls);  // into the G-buffer
 UINT drawn(unsigned frame);             // in the frame before this one
 void forget();
@@ -640,7 +644,10 @@ void submitted(ID3D12CommandQueue* queue, UINT without_second);
 void motion_blurred();   // the game's motion blur is recorded, once a frame
 unsigned last_blurred();  // the frame; ~0u: never
 void rays_traced();      // the game builds what it traces rays against, or traces them
-void rays_unfit(const boxes::Finding& found, UINT drawn);  // the right eye would see something wrong: 3D goes off, from this submission on, and stays off. For the log: boxes::drawn
+bool rays_lately();      // it did
+// The right eye would see something wrong: 3D goes off, from this submission on, or doesn't come on. drawn: boxes::drawn, by which a load is told from the world.
+void rays_unfit(const boxes::Finding& found, UINT drawn);
+void rays_fit(const boxes::Finding& found);  // what was built now is right for both eyes
 bool rays_kept_out();    // it did lately, or its settings say that it will, and tracing=0
 void other_code_drew();  // DLSS on NVIDIA cards records past the list's own methods
 void forget_blocks();

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks the shared base for a second eye (docs/STEREO_PLAN.md, milestones 1 to 3) without a game: headless, under Wine
 # with Proton's vkd3d and DXVK. Every test has runs that must fail, made by switching one part of the base off.
-#   [EYES_BY=lab] GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames|number|hud|rays|mod|count|package|map] [build dir]        PROTON=<Proton folder>  WINE=<wine>
+#   [EYES_BY=lab] GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames|number|hud|rays|loads|mod|count|package|map] [build dir]        PROTON=<Proton folder>  WINE=<wine>
 # package: EYES_PACKAGE=<folder>, a mod as it is laid out for Quiver, with its own DLL, settings and rows, before it is installed. A few minutes in software.
 # software is the default and has to pass first; a card then gets the runs that must succeed, and the kernel's log is read after
 # each of them (tools/lab/gpu-guard). A run that doesn't finish ends the test, and its folder stays.
@@ -15,7 +15,7 @@ if [[ -z ${EYES_TEST_INNER:-} ]]; then
   exit 0
 fi
 source "$(dirname "$0")/gpu-guard"; gpu_choose
-what=all; case ${1:-} in picture|load|frames|number|hud|rays|mod|count|package|map) what=$1; shift;; esac
+what=all; case ${1:-} in picture|load|frames|number|hud|rays|loads|mod|count|package|map) what=$1; shift;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
 dxc=$root/third_party/dxc-1.10.2611
 [[ -x $dxc/bin/dxc ]] || { echo "FAILED: no DirectX shader compiler: run scripts/fetch-dxc"; exit 1; }
@@ -428,6 +428,61 @@ rays() {
   said rays-world 'that was with a world: [1-9][0-9]* draws' && said rays-later 'that was without a drawn world' || bad "the log doesn't tell a loading screen from the game"
   unset EYES_WALK
 }
+# What is met wrong in a load passes by itself once the world is drawn; what is met in the world, in 3D, stays. `loads` runs these alone.
+loads() {
+  local solids; solids=$(sed -nE 's/^(solids) +4( +[0-9]+ +)(c[0-9c,]+) +(unnamed@[0-9,]+|[0-9a-f]{32}).*/\4 \1 5\2\3 \1/p' "$root/tools/probe/view-rows/resynced.txt")
+  rules=("$main" "$eye" "$solids")
+  local on='stereo=1 distance=0.1 report=50 groups=main,own,solids' start='from_start=1 after=5'
+  # In which frames 3D came on, and in which something was refused.
+  came() { sed -n 's/.*3D is on from frame \([0-9]*\),.*/\1/p' "$work/$1/anvil12-eyes.log" | tr '\n' ' '; }
+  met() { sed -n 's/.*eyes: frame \([0-9]*\): no ray tracing in 3D.*/\1/p' "$work/$1/anvil12-eyes.log" | tr '\n' ' '; }
+  # Refused once, and then 3D came on once between these frames; from_start=1 has it come on in the first ones too, when a buffer turns out to need a copy.
+  between() {
+    local on=$(came $1) no=$(met $1) first=; [[ ! $on =~ ^[0-9]\  ]] || first=${on%% *} on=${on#* }
+    echo "  $1: refused in frame ${no:-never }, 3D came on in frame ${on:-never }${first:+after $first}"
+    [[ $no =~ ^[0-9]+\ $ && $on =~ ^[0-9]+\ $ && ${on% } -ge $2 && ${on% } -le $3 ]]
+  }
+  # How many passes that trace the card has got: the game's, and the right eye's. Each line of the log is one of 50 frames.
+  passes() { sed -n 's/.*the card has got \([0-9]*\) passes that trace, and \([0-9]*\) for the right eye.*/\1 \2/p' "$work/$1/anvil12-eyes.log"; }
+  export EYES_WALK=.02 EYES_SOLIDS=1
+  # 3D is still off when a load does something wrong. The world is drawn from frame 90 on, and 60 frames later 3D may come.
+  export EYES_WORLD=90
+  run loads-beside none picture 300 0.1 eye
+  EYES_BOXES=2 EYES_WRONG=0-60 run loads-off "$on after=40" picture 300 0 eye
+  between loads-off 145 175 && said loads-off '3D was off: this passes once the world is drawn' && same loads-off loads-beside 10 || bad "what a load did wrong while 3D was off doesn't pass with it"
+  passes loads-off | awk '{ n++; if (n == 1) early = $1 >= 45 && !$2; last = $1 >= 45 && $1 == $2 } END { exit !(n >= 5 && early && last) }' || bad "the log doesn't tell how many passes with rays ran for the right eye: $(passes loads-off | tr '\n' ';')"
+  # 3D is on, and in the load nothing is drawn.
+  EYES_BOXES=2 EYES_WRONG=40-60 run loads-on "$on $start" picture 300 0 eye
+  between loads-on 145 175 && said loads-on '3D was on: this passes once the world is drawn' && same loads-on loads-beside 10 || bad "what a load did wrong in 3D doesn't pass with it"
+  # The loading screen shows a figure, for 100 frames more than are needed: that isn't the world yet.
+  export EYES_WORLD=170 EYES_FIGURE=1
+  run loads-figure-beside none picture 300 0.1 eye
+  EYES_BOXES=2 EYES_WRONG=40-60 run loads-figure "$on $start" picture 300 0 eye
+  between loads-figure 225 255 && same loads-figure loads-figure-beside 13 || bad "a loading screen with a figure is taken for the world, or the world after it for a loading screen"
+  unset EYES_WORLD EYES_FIGURE
+  # Only a camera that moves shows that things no longer lie around it: here it walks on for 25 frames after they do, and then not at all.
+  EYES_BOXES=1 EYES_WRONG=0-55 run loads-around "$on after=60" picture 300 0 eye
+  between loads-around 110 150 || bad "things that lay around the left eye in a load: 3D doesn't come on after it"
+  EYES_BOXES=1 EYES_WRONG=0-80 run loads-around-still "$on after=60" picture 300 0 eye
+  [[ -n $(met loads-around-still) && -z $(came loads-around-still) ]] || bad "nothing has shown that the things no longer lie around the left eye, and 3D comes on"
+  # All three checks look while 3D is off: it doesn't come on to go off again.
+  local what name
+  for what in around:EYES_BOXES=1 emptied:EYES_REBUILD=3 written:EYES_BOXES=2; do
+    name=loads-never-${what%%:*}; export "${what#*:}"
+    run $name "$on after=120" picture 300 0 eye
+    unset EYES_BOXES EYES_REBUILD
+    echo "  $name: refused in frame $(met $name)"
+    [[ $(met $name) =~ ^[0-9]+\ $ && $(met $name) -lt 80 && -z $(came $name) ]] && said $name '3D was off' && ! said $name 'copies made in' || bad "$name: with 3D off nobody notices what is wrong, or 3D comes on all the same"
+  done
+  # Met in the world, in 3D: it stays off, though it was only for 20 frames.
+  EYES_BOXES=2 EYES_WRONG=40-60 run loads-world "$on $start" picture 300 0 eye
+  [[ $(met loads-world) =~ ^4[0-9]\ $ && $(came loads-world) =~ ^[0-9]\ $ ]] && said loads-world 'that was with a world: 2 draws' || bad "3D comes and goes with what the world does wrong"
+  # Load after load, with too little 3D between: after the third time it isn't tried any more.
+  EYES_BOXES=2 EYES_WRONG=20-30 EYES_WORLD=40 EYES_AGAIN=140 run loads-often "$on after=5" picture 800 0 eye
+  echo "  loads-often: refused in frames $(met loads-often), 3D came on in frames $(came loads-often)"
+  [[ $(came loads-often | wc -w) == 4 && $(met loads-often | wc -w) == 4 ]] && said loads-often "it has passed 3 times and come back" || bad "3D comes back again and again"
+  unset EYES_WALK EYES_SOLIDS; rules=("$main" "$eye")
+}
 frames() {
   local on n all; generated
   # Without it: the same program, the same 3D.
@@ -574,7 +629,7 @@ mod() {
   export MOD=1 EYES_QUIVER=1 EYES_INI=sternlight.ini EYES_DLSS=10
   settings='groups=main,own after=40 separation=50 convergence=0'
   untouched() {
-    [[ $(left "$1") == "$(left dlss-plain)" ]] && grep -q 'no right eye' "$work/$1/output.txt" && said "$1" "3D isn't wanted in this start" && [[ ! -s $work/$1/quiver.txt && $(grep -c . "$work/$1/sternlight.log") -le 5 ]] ||
+    [[ $(left "$1") == "$(left dlss-plain)" ]] && grep -q 'no right eye' "$work/$1/output.txt" && said "$1" "3D isn't wanted in this start" && [[ ! -s $work/$1/quiver.txt && $(grep -vc 'once, for both eyes' "$work/$1/sternlight.log") -le 5 ]] ||
       bad "the mod does something in a start without 3D: $1"
   }
   run mod-off '' picture 200 0 eye; untouched mod-off
@@ -621,7 +676,7 @@ mod() {
   local what words
   for what in 'around:EYES_BOXES=1:laid out around one eye only' 'written:EYES_BOXES=2:check whether this ray tracing is right' 'emptied:EYES_REBUILD=3:changes while a picture is drawn'; do
     words=${what##*:}; what=${what%:*}; export "${what#*:}"
-    EYES_WALK=.02 run mod-rays-${what%%:*} "mode=auto tracing=1 $settings" picture 9000 0 eye
+    EYES_WALK=.02 EYES_SOLIDS=1 run mod-rays-${what%%:*} "mode=auto tracing=1 $settings" picture 9000 0 eye
     [[ $(told mod-rays-${what%%:*}) == *"\"code\":\"ray-tracing\",\"text\":\"$([[ $words == check* ]] && echo "The mod can't " || echo "This ray tracing ")"*"$words"* ]] && [[ $(grep -c '3D is on from frame' "$work/mod-rays-${what%%:*}/sternlight.log") -le 1 ]] ||
       bad "ray tracing that isn't right for the right eye (${what%%:*}): 3D comes back, or Quiver isn't told why it is off: $(told mod-rays-${what%%:*})"
     unset EYES_BOXES EYES_REBUILD
@@ -864,7 +919,7 @@ package() {
 if [[ $what == mod ]]; then  # what these are compared with
   export EYES_DLSS=10; run dlss-plain none picture 200 0 eye; run dlss-beside none picture 200 0.1 eye; run dlss-beside-long none picture 260 0.1 eye
 fi
-if [[ $what == frames || $what == number || $what == hud || $what == rays || $what == mod || $what == count || $what == package || $what == map ]]; then
+if [[ $what == frames || $what == number || $what == hud || $what == rays || $what == loads || $what == mod || $what == count || $what == package || $what == map ]]; then
   if [[ $what == number ]]; then number_of_pictures; elif [[ $what == count ]]; then interface_down; glide_count; elif [[ $what == map ]]; then map_icons; else $what; fi; [[ $fail == 0 ]] || exit 1
   [[ -z $invalid ]] && echo PASSED || echo "NOT JUDGED, repeat when the processor is up to speed:$invalid"
   exit 0
@@ -1086,6 +1141,7 @@ if [[ $what != load ]]; then
     same lamps-odd lamps-odd-off 0 && said lamps-odd 'something that is no place' || bad "a record that holds no place isn't left alone"
   fi
   rays
+  loads
   # Particles that are born by the depth of the eye that simulates them, as Resynced's splashes: one simulation for both eyes. Two threads record two sets.
   export EYES_PARTICLES=1
   drops=("watch particles $(number drop_update) u5/space0,u1/space0" "watch particles $(number drop_birth) u5/space0,u1/space0")
