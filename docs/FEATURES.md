@@ -281,7 +281,7 @@ table in every game, with about the same experience. This page is written by `sc
 | HDR in 3D | ? | The docs name HDR and 3D together only to say frame generation is off there. |  |
 | Stereo 3D | **yes** | Experimental. Played streamed to glasses on the Deck; what they thought of the depth isn't recorded. The picture stays flat, and the options say why, while the display can't show the window in 3D; Quiver is told too, and which display it started the game for counts for "On stereo displays" (the entry was seen in the lab, v44; what depends on HypXRland was tested without the game). | [STEREO.md](STEREO.md) "the person played Origins v40 in 3D this way on 2026-12-27"; r73, r74 |
 | Full or half width, and 3D streams | **yes** | The stream chose full width by itself. | [STEREO.md](STEREO.md) "A side-by-side stream: Quiver's display hint"; [STEREO.md](STEREO.md) "with the Deck as the client"; r73, r74 |
-| Each eye drawn at the width the display shows | lab | Half the width at 4K, Quality: 18 to 21 % more pictures a second in two places, one unfinished run (r35), without Frame Generation or FSR. Sideways 92 to 93 % of the detail. Half of both sides: 21 % less GPU time (r28). | [STEREO.md](STEREO.md) "**First run in the game** (30 December 2026"; [STEREO.md](STEREO.md) "Measured (r28, RTX 5090"; r28, r29, r35 |
+| Each eye drawn at the width the display shows | lab | Half the width at 4K, Quality: 20 to 24 % more pictures a second outdoors, in the Discovery Tour and a story save (r38, r40), also with FSR (r41); runs with Frame Generation (r42) and the head-tracked window (r43, simulated eyes). Sideways 92 to 93 % of the detail. Blurred lights are twice as wide (r40). Half of both sides: 21 % less GPU time (r28). | [STEREO.md](STEREO.md) "**First run in the game** (30 December 2026"; [STEREO.md](STEREO.md) "Measured (r28, RTX 5090"; r28, r29, r35, r38 to r43 |
 | 3D with FSR | lab |  | [FSR.md](FSR.md) "Pharos's per-eye FSR is verified on Origins" |
 | Markers and crosshair at their target's depth | lab |  | [STEREO.md](STEREO.md) "Predator Bow and tracked markers" |
 | Enemy labels stay together, and HUD text stays flat | lab | Overlapping shields were last seen on the build before the last marker fixes (r20). The Loot prompt was not seen on the final build. | [STEREO.md](STEREO.md) "Live with the fix and Frame Generation on (r57, read from screenshots of both eyes)"; r38, r57; [STEREO.md](STEREO.md) "Live with the fix (r26, three alerts at the same post"; r26 |
@@ -1100,8 +1100,8 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Try the head-tracked window on the real 3D display | Origins | 4 | 1 | 7 | the person's eyes |  |
 | Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges | Origins, Valhalla | 4 | 1 | 7 | nobody |  |
 | Check that the mouse aims and clicks where it points at a reduced render scale | Syndicate, Unity | 4 | 1 | 7 | nobody |  |
+| Depth of field at half the width; then dialogue, cutscenes and photo mode | Origins | 4 | 1 | 7 | nobody |  |
 | Find out whether Valhalla outputs HDR and whether the upscaler survives it | Valhalla | 4 | 1 | 7 | nobody |  |
-| Half the width in a story save, with FSR, with Frame Generation loaded and with the head-tracked window | Origins | 4 | 1 | 7 | nobody |  |
 | Look at HDR frame generation on a real HDR monitor | Syndicate, Unity | 4 | 1 | 7 | the person's eyes |  |
 | Look at Unity's HDR on a real HDR monitor | Unity | 4 | 1 | 7 | the person's eyes |  |
 | Run FSR upscaling and frame generation in Unity (the matrix in FSR.md) | Unity | 4 | 1 | 7 | nobody |  |

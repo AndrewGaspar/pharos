@@ -581,7 +581,7 @@ keys = ["stereo.eye_size"]
 needs = "stereo"
 value = 4
 effort = 3
-origins = { state = "lab", evidence = '''STEREO.md "**First run in the game** (30 December 2026"; STEREO.md "Measured (r28, RTX 5090"; r28, r29, r35''', note = "Half the width at 4K, Quality: 18 to 21 % more pictures a second in two places, one unfinished run (r35), without Frame Generation or FSR. Sideways 92 to 93 % of the detail. Half of both sides: 21 % less GPU time (r28).", todo = "Half the width in a story save, with FSR, with Frame Generation loaded and with the head-tracked window" }
+origins = { state = "lab", evidence = '''STEREO.md "**First run in the game** (30 December 2026"; STEREO.md "Measured (r28, RTX 5090"; r28, r29, r35, r38 to r43''', note = "Half the width at 4K, Quality: 20 to 24 % more pictures a second outdoors, in the Discovery Tour and a story save (r38, r40), also with FSR (r41); runs with Frame Generation (r42) and the head-tracked window (r43, simulated eyes). Sideways 92 to 93 % of the detail. Blurred lights are twice as wide (r40). Half of both sides: 21 % less GPU time (r28).", todo = "Depth of field at half the width; then dialogue, cutscenes and photo mode" }
 odyssey = { state = "missing", effort = 4, todo = "After Origins" }
 valhalla = { state = "missing", todo = "Does the view follow the window?" }
 syndicate = { state = "missing" }

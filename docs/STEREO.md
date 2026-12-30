@@ -1091,6 +1091,33 @@ moment, DLSS needed a new feature, and creating one waits for the load (`device_
 Frame Generation not running in 3D, then a change that makes DLSS start anew within those seconds. By the code v44 can do the same with `eye_size=half` (not run). With `mode=off`
 it can't happen. The library now loads at the start in 3D too, as with a flat picture (`fg12_present_pair`; compiled, not run: `half-check widthfg`).
 
+**Whole runs with the early load** (30 December 2026, rayblaster, RTX 5090, 3840x2160 `hsbs`, Quality, d3d11.dll e6a46786adec; live). No Xid, no error, and nothing else worked on the machine during a measurement:
+
+| Run | Place | `window` | `width` | More |
+|---|---|---|---|---|
+| r38 `width` | Giza, sphinx | 69.5, afterwards 69.8 fps, GPU 13.2 ms | 86.3 fps, 10.3 ms | 24 % |
+| r38 | Alexandria, harbour | 68.8, afterwards 67.2 fps, 13.4 and 13.6 ms | 81.8 fps, 10.6 ms | 20 % |
+| r40 `eyes` | story save, Alexandria | 66.0, afterwards 66.1 fps | 80.0 fps | 21 % |
+| r40 | story save, inventory | 106.9, afterwards 108.4 fps | 138.7 fps | 29 % |
+| r40 | story save, buried hall | 87.5, afterwards 88.6 fps | 115.1 fps | 31 % |
+| r41 `widthfsr` | Giza, sphinx, FSR | 76.7 fps, 11.9 ms | 92.8 fps, 9.6 ms | 21 % (each once) |
+
+- **The jitter** as drawn is the jitter the upscaler is told, in both sizes (r38; left over 0.000 pixel).
+- **Video memory** at the sphinx: 7,235 MiB with `window`, 5,889 with `width` (r38).
+- **No camera of the wrong eye** and no camera left at the whole width in the save, the inventory and the hall (r40).
+- **With the head-tracked window** (`head.mode=miniature`, simulated moving eyes, `eye_size=auto`; r43): 80.4 fps standing, 83.0 turning, 74.2 walking at the same save; no late, early or wrong camera;
+  nothing missing at the edges in four pictures. No run at the whole width to compare, and not seen on the G9.
+- **3D off and on** without a pause of half a second or more, with `mode=off` (r38) and with `mode=d3d12` (r42 `widthfg`). In r42 NVIDIA's library loaded once, at the start, in 7.9 s in the
+  background. In 3D with Frame Generation off it cost no video memory that shows between two starts (5,746 MiB).
+- **The package of v45 with its shipped settings** (r44; Frame Generation on, Quiver's Sight layer loaded): 63.6 drawn and 63.6 generated pictures a second, 85.8 fps with Frame Generation off. 3D
+  off and on, Frame Generation off and on and a walk, without a pause of half a second or more after the start.
+- **Frame Generation in 3D** at half width: 64.9 drawn and 64.9 generated pictures a second (r42). Switching it on for the first time stops the picture for 1.2 s: NVIDIA's library needs 1.1 s to
+  create the feature, and did in earlier runs with a flat picture too.
+
+**Known fault: blurred lights are twice as wide.** With `width` the spots of the depth of field are twice as wide as high (r40, inventory, live: about 57x27 pixels against 28x28, each eye spread back to 3840 across). It probably counts in pixels (inferred, not read).
+The dim dots behind the inventory are as wide and three to four times fainter; one picture for each size doesn't tell how much of that is the animation. The glow at the hall's bright windows looks the
+same in both sizes. Dialogue, cutscenes and photo mode haven't been looked at. `eye_size=window` has the round spots.
+
 **5. The lab check,** which also decides about `auto` as the default. Two launches at 3840x2160 `hsbs`, about 15 minutes together, in an instance that is down:
 
 ```sh
