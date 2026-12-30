@@ -51,8 +51,8 @@ struct Slot {
 };
 // Where this compute shader writes, if it is a pass that may run once for both eyes: of the particles' simulation ("watch particles <digest>
 // u0/space5,u0/space3"), or one that lays out plants ("watch plants <digest> ..."), or decides which pieces of fine geometry are loaded ("watch
-// streaming <digest> ..."); else empty.
-enum Kind : unsigned { splashes, plants, streaming, kinds };
+// streaming <digest> ..."), or how bright the picture becomes ("watch exposure <digest> ..."); else empty.
+enum Kind : unsigned { splashes, plants, streaming, exposure, kinds };
 struct Once {
   std::vector<Slot> writes;
   Kind kind{};

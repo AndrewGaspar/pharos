@@ -22,7 +22,7 @@ proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x8
 lib=$proton/files/lib/wine; wine=${WINE:-wine}
 [[ -d $lib/vkd3d-proton && -d $lib/dxvk ]] || { echo "FAILED: no vkd3d-proton and DXVK in $proton"; exit 1; }
 work=$build/eyes-test; mkdir -p "$work/shaders"
-for x in cull:cs shade:cs pattern:cs remember:cs cluster:cs hits:cs place_boxes:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps depths:cs drop_clear:cs drop_update:cs drop_birth:cs drop_light:cs drop:vs temporal:cs between:cs compose:cs stamp:cs solid:vs solid_pixel:ps element_corner:vs element_pixel:ps plant_start:cs plant:cs plant_gone:cs stream_start:cs stream_decide:cs stream_load:cs stream_show:cs planted:vs skin:cs; do
+for x in cull:cs shade:cs pattern:cs remember:cs cluster:cs hits:cs place_boxes:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps depths:cs drop_clear:cs drop_update:cs drop_birth:cs drop_light:cs drop:vs temporal:cs between:cs compose:cs stamp:cs solid:vs solid_pixel:ps element_corner:vs element_pixel:ps plant_start:cs plant:cs plant_gone:cs stream_start:cs stream_decide:cs stream_load:cs stream_show:cs expose_measure:cs expose_last:cs expose:cs exposed:ps planted:vs skin:cs; do
   LD_LIBRARY_PATH=$dxc/lib "$dxc/bin/dxc" -nologo -T "${x#*:}_6_5" -E "${x%:*}" -Fo "$work/shaders/${x%:*}.dxil" "$root/tools/probe/anvil12_eyes.hlsl"
 done
 export WINEPREFIX=$work/prefix WINEDEBUG=${WINEDEBUG:--all} VKD3D_DEBUG=${VKD3D_DEBUG:-err} DXVK_LOG_LEVEL=error DXVK_LOG_PATH=none
@@ -886,22 +886,26 @@ if [[ $what != load ]]; then
     rules=("$main" "$eye" "${drops[@]}")
     EYES_PARTICLES=2 run drops-anew 'stereo=1 from_start=1 distance=0.1 share=splashes' picture 200 0 eye
     said drops-anew 'no longer shared, because a view was written anew' || bad "a view that changes after the pass was recorded isn't noticed"
-    # What one list hands over more than once. The same buffers twice, with a pass between that reads what the first time left; and the lists the other way round.
-    for n in 3 4; do
-      EYES_PARTICLES=$n run drops-twice-beside$n none picture 200 0.1 eye
-      EYES_PARTICLES=$n run drops-twice$n 'stereo=1 from_start=1 distance=0.1 share=splashes report=50' picture 200 0 eye
-      same drops-twice$n drops-twice-beside$n 3 || bad "a pass between two of the simulation doesn't see for the right eye what the first of them left ($n)"
-      said drops-twice$n 'splashes, per frame: 4.0 passes run once for both eyes, 4.0 copies' || bad "the case with two copies in a list doesn't have them ($n)"
-    done
-    # Other buffers the second time; a room that has to grow within a list; and one that can't, so the last pass runs for both eyes and the log says so.
-    rules+=("watch particles $(number drop_light) u0/space0")
+  fi
+  # What one list hands over more than once, on a card too. The same buffers twice, with a pass between that reads what the first time left; and the lists the other way round.
+  for n in 3 4; do
+    EYES_PARTICLES=$n run drops-twice-beside$n none picture 200 0.1 eye
+    EYES_PARTICLES=$n run drops-twice$n 'stereo=1 from_start=1 distance=0.1 share=splashes report=50' picture 200 0 eye
+    same drops-twice$n drops-twice-beside$n 3 || bad "a pass between two of the simulation doesn't see for the right eye what the first of them left ($n)"
+    said drops-twice$n 'splashes, per frame: 4.0 passes run once for both eyes, 4.0 copies' || bad "the case with two copies in a list doesn't have them ($n)"
+  done
+  # Other buffers the second time; a room that has to grow within a list; and one that can't, so the last pass runs for both eyes and the log says so.
+  rules+=("watch particles $(number drop_light) u0/space0")
+  if [[ $GPU == software ]]; then
     run drops-other 'stereo=1 from_start=1 distance=0.1 share=splashes report=50' picture 200 0 eye
     same drops-other drops-beside 3 || bad "two copies of different buffers in one list: the right eye gets the wrong ones"
-    run drops-narrow 'stereo=1 from_start=1 distance=0.1 share=splashes fault=narrow' picture 200 0 eye
-    same drops-narrow drops-beside 3 || bad "the room for the copies grows within a list: the right eye gets the wrong ones"
-    (( $(grep -c 'on the card to share what runs once (splashes)' "$work/drops-narrow/anvil12-eyes.log") >= 2 )) || bad "the case with a room that has to grow doesn't have one"
-    run drops-full 'stereo=1 from_start=1 distance=0.1 share=splashes fault=full' picture 200 0 eye
-    same drops-full drops-beside 3 && said drops-full 'to copy in one list, too much: it runs for both eyes' || bad "without room for a second copy the pass doesn't run for each eye, or the log doesn't say so"
+  fi
+  run drops-narrow 'stereo=1 from_start=1 distance=0.1 share=splashes fault=narrow' picture 200 0 eye
+  same drops-narrow drops-beside 3 || bad "the room for the copies grows within a list: the right eye gets the wrong ones"
+  (( $(grep -c 'on the card to share what runs once (splashes)' "$work/drops-narrow/anvil12-eyes.log") >= 2 )) || bad "the case with a room that has to grow doesn't have one"
+  run drops-full 'stereo=1 from_start=1 distance=0.1 share=splashes fault=full' picture 200 0 eye
+  same drops-full drops-beside 3 && said drops-full 'to copy in one list, too much: it runs for both eyes' || bad "without room for a second copy the pass doesn't run for each eye, or the log doesn't say so"
+  if [[ $GPU == software ]]; then
     gpu_validated run drops-other-validated 'stereo=1 from_start=1 distance=0.1 share=splashes' picture 60 0 eye || bad "the validated run with several copies in a list"
     gpu_validated run drops-narrow-validated 'stereo=1 from_start=1 distance=0.1 share=splashes fault=narrow' picture 60 0 eye || bad "the validated run with a room that grows"
     rules=("$main" "$eye" "${drops[@]}")
@@ -933,27 +937,28 @@ if [[ $what != load ]]; then
   same plants-tried plants-beside 7 && bad "the plants stay shared after it was switched off"
   same plants-tried plants-beside 4 2 && [[ $(left plants-tried) == "$(left plants-off)" ]] && said plants-tried 'plants are laid out once, for both eyes' && said plants-tried 'plants are laid out for each eye' || bad "the plants can't be shared and given back while it runs"
   # The settings as they are shipped, with nothing for the lab but the start of 3D, in two forms: off as they are, on with all that waits for its first start in the game: the
-  # plants and the streaming shared, and the motion blur's group. The scene has something of each, and of the other groups. The test's own pass takes one of the shipped groups. The screen's distance only shifts
+  # plants, the streaming and the exposure shared, and the motion blur's group. The scene has something of each, and of the other groups. The test's own pass takes one of the shipped groups. The screen's distance only shifts
   # each picture, so it is 0 where a camera beside the left one is the measure; the second pair has not one line of its own.
   ships='mode=sbs tracing=1 after=40'; rules=("$main" "${eye/ own / mvpnow }" "${plants[@]}" "watch streaming $(number stream_decide) u1/space0,u2/space0"
+    "watch exposure $(number expose) u4/space0,u1/space0,u2/space0"
     'unnamed@28 lamps 5 512 c12,16,c16,c28 lamp' "$(number precompute) mvpnow 5 512 20 precompute" "$(number precompute) mvpbefore 5 512 21 precompute" "$shade hairlight 5 512 r22-25 shade" "$shade blur 5 512 6 shade")
-  export EYES_DLSS=10 EYES_STREAM=1 EYES_MORE=1
+  export EYES_DLSS=10 EYES_STREAM=1 EYES_MORE=1 EYES_EXPOSURE=1
   run ships-beside none picture 200 0.065 eye
   groups=$(sed -n 's/^groups=\([a-z,]*\).*/\1/p' "$root/dist/sternlight.ini")
-  for form in off:share= "on:share=plants,streaming groups=$groups,blur"; do
+  for form in off:share= "on:share=plants,streaming,exposure groups=$groups,blur"; do
     MOD=1 EYES_INI=sternlight.ini run ships-${form%%:*} "$ships ${form#*:} convergence=0" picture 200 0 eye
     MOD=1 EYES_INI=sternlight.ini run ships-screen-${form%%:*} "$ships ${form#*:}" picture 200 0 eye
     for one in ships-${form%%:*} ships-screen-${form%%:*}; do
       said $one '3D is on from frame' && ! said $one '3D goes off' && ! said $one 'another shot' || bad "with the shipped settings 3D doesn't come on and stay on, or a limit acts in play: $one"
     done
   done
-  [[ $(left ships-on) == "$(left ships-off)" && $(left ships-screen-on) == "$(left ships-screen-off)" ]] || bad "with the shipped settings and all three cures the left eye is another one"
-  NOISE=1 LEVELS=64 same ships-on ships-beside 5 || bad "with the shipped settings and all three cures the right eye isn't what a camera beside the left one sees"
-  NOISE=1 LEVELS=64 same ships-off ships-beside 5 && bad "nobody notices that the shipped settings leave out the three cures"
+  [[ $(left ships-on) == "$(left ships-off)" && $(left ships-screen-on) == "$(left ships-screen-off)" ]] || bad "with the shipped settings and all four cures the left eye is another one"
+  NOISE=1 LEVELS=64 same ships-on ships-beside 5 || bad "with the shipped settings and all four cures the right eye isn't what a camera beside the left one sees"
+  NOISE=1 LEVELS=64 same ships-off ships-beside 5 && bad "nobody notices that the shipped settings leave out the four cures"
   for one in ships-on ships-screen-on; do
-    said $one 'plants are laid out once, for both eyes' && said $one 'what is loaded of the fine geometry is decided once, for both eyes' && ! said $one 'runs for both eyes\|no longer shared\|left a block alone' || bad "with the shipped settings a cure doesn't act: $one"
+    said $one 'plants are laid out once, for both eyes' && said $one 'what is loaded of the fine geometry is decided once, for both eyes' && said $one 'the exposure is decided once, for both eyes' && ! said $one 'runs for both eyes\|no longer shared\|left a block alone' || bad "with the shipped settings a cure doesn't act: $one"
   done
-  unset EYES_DLSS EYES_STREAM EYES_MORE; rules=("$main" "$eye" "${plants[@]}")
+  unset EYES_DLSS EYES_STREAM EYES_MORE EYES_EXPOSURE; rules=("$main" "$eye" "${plants[@]}")
   if [[ $GPU == software ]]; then
     EYES_SCRIPT='30:share=plants' run plants-on 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
     same plants-on plants-beside 4 || bad "the plants can't be shared while it runs"
@@ -982,7 +987,68 @@ if [[ $what != load ]]; then
   same stream-on stream-beside 0 4 && bad "the right eye had all its geometry before the switch"
   same stream-on stream-beside 5 || bad "sharing the streaming doesn't mend what has gone apart before"
   [[ $GPU != software ]] || gpu_validated run stream-validated 'stereo=1 from_start=1 distance=0.1 share=streaming streaming_check=10' picture 60 0 eye || bad "the validated run with streaming"
-  unset EYES_STREAM; rules=("$main" "$eye")
+  unset EYES_STREAM
+  # An automatic exposure that each eye measures and keeps for itself, with something black right before the right eye. The measure is a camera beside the left one
+  # with the left one's exposure. Every run has a cut in frame 90, where the exposure begins anew.
+  # The first three pictures, which `moved` leaves out for the history's sake, count here too: what fades there is off by one level, a wrong exposure by 24 or more.
+  lit() { same "$1" "$2" 3 && PIXELS=1500 LEVELS=1 same "$1" "$2" 0 3; }
+  export EYES_EXPOSURE=1; rules=("$main" "$eye" "watch exposure $(number expose) u4/space0,u1/space0,u2/space0")
+  run expose-plain none picture 200 0 eye
+  run expose-beside none picture 200 0.1 eye
+  run expose-off 'stereo=1 from_start=1 distance=0.1 exposure_check=30' picture 200 0 eye
+  same expose-off expose-beside 3 && bad "nobody notices that each eye has an exposure of its own"
+  said expose-off 'the exposure: .* the right eye is [0-9.]* % brighter' || bad "the check doesn't see that the eyes' exposures differ"
+  run expose-still 'stereo=1 from_start=1 distance=0 share=exposure' picture 200 0 eye
+  [[ $(left expose-still) == "$(left expose-plain)" ]] && all_equal expose-still 190 || bad "one exposure for both eyes changes something at distance 0"
+  run expose 'stereo=1 from_start=1 distance=0.1 share=exposure exposure_check=30 report=50' picture 200 0 eye
+  lit expose expose-beside || bad "the right eye doesn't have the left one's exposure"
+  [[ $(left expose) == "$(left expose-off)" ]] || bad "one exposure for both eyes changes the left one's picture"
+  said expose 'the exposure: .* the same in both eyes' && ! said expose 'the exposure: .* the right eye is' || bad "the eyes' exposures differ although they are shared, or the check didn't run"
+  said expose 'exposure: decided once for both eyes in .* copies of 52 bytes' && ! said expose 'runs for both eyes\|no longer shared' || bad "the log doesn't say how often the exposure is shared"
+  # Twice in one list, and the picture shows both; frames in which it isn't set; everything that it uses made anew, with another size of the window.
+  for n in 2 3 5; do
+    [[ $n != 5 ]] || export EYES_RESIZE=120
+    EYES_EXPOSURE=$n run expose-beside$n none picture 200 0.1 eye
+    EYES_EXPOSURE=$n run expose-off$n 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+    EYES_EXPOSURE=$n run expose$n 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 200 0 eye
+    unset EYES_RESIZE
+    same expose-off$n expose-beside$n 3 && bad "nobody notices that each eye has an exposure of its own, form $n"
+    lit expose$n expose-beside$n || bad "the right eye doesn't have the left one's exposure, form $n"
+    [[ $(left expose$n) == "$(left expose-off$n)" ]] || bad "one exposure for both eyes changes the left one's picture, form $n"
+  done
+  # Switched while the game runs. On: right at once, it doesn't glide there. Off: each eye goes its own way again.
+  EYES_SCRIPT='100:share=exposure 150:share=' run expose-tried 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  same expose-tried expose-beside 3 2 && bad "the exposure was shared before it should"
+  same expose-tried expose-beside 5 2 || bad "the exposure can't be shared while it runs, or the right eye only glides there"
+  same expose-tried expose-beside 9 && bad "the exposure stays shared after it was switched off"
+  # Settings are read at the end of frames 15, 31, ...: this takes effect in frame 176, and the picture of frame 179 is the fourth with the cure.
+  EYES_SCRIPT='165:share=exposure' run expose-soon 'stereo=1 from_start=1 distance=0.1 exposure_check=1' picture 200 0 eye
+  same expose-soon expose-beside 7 1 && bad "the exposure was shared before it should, late in the run"
+  same expose-soon expose-beside 8 1 || bad "four frames after the switch the right eye doesn't have the left one's exposure"
+  [[ $(grep -h 'the exposure: left' "$work/expose-soon/anvil12-eyes.log" | tail -1) == *'the same in both eyes'* ]] || bad "the exposure's last line doesn't say that the eyes have the same"
+  # On a card too: what is new here is the hand-over of a texture.
+  EYES_EXPOSURE=2 run expose-narrow 'stereo=1 from_start=1 distance=0.1 share=exposure fault=narrow' picture 200 0 eye
+  lit expose-narrow expose-beside2 || bad "the exposure in a room that has to grow within a list"
+  (( $(grep -c 'on the card to share what runs once (exposure)' "$work/expose-narrow/anvil12-eyes.log") >= 2 )) || bad "the case with an exposure's room that has to grow doesn't have one"
+  # The texture behind a buffer of 32 bytes: its place in the room, a multiple of 256, has to move on to one of 512.
+  rules=("$main" "$eye" "watch exposure $(number expose) u1/space0,u4/space0,u2/space0")
+  EYES_EXPOSURE=2 run expose-moved 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 200 0 eye
+  lit expose-moved expose-beside2 || bad "the exposure's texture between its buffers"
+  [[ $GPU != software ]] || EYES_EXPOSURE=2 gpu_validated run expose-moved-validated 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 60 0 eye || bad "the validated run with the exposure's texture between its buffers"
+  rules=("$main" "$eye" "watch exposure $(number expose) u4/space0,u1/space0,u2/space0")
+  if [[ $GPU == software ]]; then
+    # A texture that isn't what the base can hand over: the pass runs for each eye, as if nothing were asked for, and the log says so.
+    EYES_EXPOSURE=4 run expose-levels-off 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+    EYES_EXPOSURE=4 run expose-levels 'stereo=1 from_start=1 distance=0.1 share=exposure report=50' picture 200 0 eye
+    same expose-levels expose-levels-off 0 && said expose-levels 'writes to u4/space0, which is no buffer with a copy, and no texture of one texel with one' || bad "a texture that can't be shared: the pass doesn't run for each eye"
+    run expose-other 'stereo=1 from_start=1 distance=0.1 share=splashes,plants,streaming' picture 200 0 eye
+    same expose-other expose-off 0 || bad "the other switches share the exposure too"
+    EYES_EXPOSURE=2 gpu_validated run expose-validated 'stereo=1 from_start=1 distance=0.1 share=exposure exposure_check=10' picture 60 0 eye || bad "the validated run with the exposure"
+    EYES_EXPOSURE=2 gpu_validated run expose-validated-off 'stereo=1 from_start=1 distance=0.1' picture 60 0 eye || bad "the validated run with the exposure, not shared"
+    more=$(comm -23 <(kinds expose-validated) <(kinds expose-validated-off); comm -23 <(kinds expose-moved-validated) <(kinds expose-validated-off))
+    [[ -z $more ]] || bad "sharing the exposure brings messages of the validation layer:" $more
+  fi
+  unset EYES_EXPOSURE; rules=("$main" "$eye")
   # A finished figure is copied into a new buffer: no reason to begin anew, as its skinning is the same for both eyes. Filled again in every frame it is.
   # Of the restarts one is always there: at the first frame, for a buffer of the scene's own.
   restarts() { grep -c 'the right eye starts again' "$work/$1/anvil12-eyes.log" || true; }

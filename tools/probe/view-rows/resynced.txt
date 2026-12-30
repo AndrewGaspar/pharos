@@ -55,6 +55,11 @@ watch plants ProcessScatteringOutput,InstanceStorageDeallocate
 # that only the left eye's CPU side reads. If only the right eye marks a piece as to be unloaded, nobody takes that back, and it is drawn coarser there,
 # with gaps. With [eyes] share=streaming the pass runs once, and the right eye gets the table, 4 MB. Static, from the shaders; not run in the game yet.
 watch streaming MPHStreamBuildLoadRequests
+# Moves nothing: the pass that sets the automatic exposure from the eye's own picture and its own last value. Something black before one eye only makes that
+# eye's whole picture brighter. With [eyes] share=exposure it runs once, and the right eye gets both buffers and the texture of one texel. Its sister
+# UpdateLastExposure, at the start of the frame, only moves on what these buffers hold, and ClearExposure writes fixed numbers: both may run for each eye.
+# Static, from the shaders and captured frames; not run in the game yet.
+watch exposure UpdateExposure
 # Moves nothing: figures' skinning. It reads bones, vertices and the table of instances, nothing of a camera (static, from what the shaders bind: 219
 # variants; in all captured frames nothing else writes its 304 MB buffer). When the game copies a finished figure into a new buffer, the buffer needs no copy
 # for the right eye. In the person's session of 30 December each such copy made the right eye start again, 12 times in 39 minutes.
