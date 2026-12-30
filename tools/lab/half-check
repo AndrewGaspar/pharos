@@ -283,7 +283,7 @@ class Launch:
         want = [int(int(n * s + .01) + 1) & ~1 for n in (W, H)], [n // (2 if half else 1) for n in (W, H)]
         if narrow: want[0][0], want[1][0] = want[0][0] // 2 + 1 & ~1, W // 2  # as src/stereo/eye_width.cpp rounds
         want = "{}x{} -> {}x{}".format(*want[0], *want[1])
-        self.steps.append(step := {"name": name, "set": dict(self.set), "wrong": [], "notes": []})
+        self.steps.append(step := {"name": name, "set": dict(self.set), "wrong": [], "notes": [], "from": since})
         t, end = time.time(), time.time() + 25
         while (got := self.sizes()) != want and time.time() < end: time.sleep(.5); self.check()
         step["sizes"] = got
@@ -323,6 +323,7 @@ class Launch:
         return m
     def stand(self, pictures=3, seconds=16):
         self.steps[-1]["still"] = self.measure(seconds)
+        if m := re.search(r"ACOrigins\.exe +(\d+)MiB", sh("nvidia-smi", timeout=20)[1]): self.steps[-1]["notes"].append(f"video memory: {m[1]} MiB")
         for i in range(pictures): self.still = self.shot(f"still{i}")
     def walk(self):
         self.do("key", I, "w", "--down")
@@ -373,17 +374,18 @@ class Launch:
             if "fsr" not in (s.get("still") or {}).get("upscale", ""): s["wrong"].append("the upscaler isn't FSR")
     def width_(self):
         if not self.eyewidth()["ready"]: self.steps.append({"name": "start", "set": dict(self.set), "wrong": ["eye_size=width isn't there: " + self.eyewidth()["why"]], "notes": []}); return
-        self.step("window quality"); self.jitter(); self.stand(2, 10); self.screen("map", "m"); self.screen("menu", "Escape")
-        self.step("width quality", stereo_eye_size="width"); self.jitter(); self.stand(2, 10); self.screen("map", "m"); self.screen("menu", "Escape"); self.walk()
+        # The camera is put back before each look: it turned on its own meanwhile (r35).
+        self.step("window quality"); self.there(); self.jitter(); self.stand(2, 10); self.screen("map", "m"); self.screen("menu", "Escape")
+        self.step("width quality", stereo_eye_size="width"); self.there(); self.jitter(); self.stand(2, 10); self.screen("map", "m"); self.screen("menu", "Escape"); self.walk()
         self.steps[-1]["notes"].append("the patch: " + ", ".join(f"{k} {v}" for k, v in self.eyewidth().items() if k != "jitter"))
-        self.step("window quality again", stereo_eye_size="window"); self.stand(1, 10); self.walk()
+        self.step("window quality again", stereo_eye_size="window"); self.there(); self.stand(1, 10); self.walk()
         self.do("teleport", I, "alexandria-port", timeout=150); self.pause(6)
         for name, eye in (("harbour window", "window"), ("harbour width", "width"), ("harbour window again", "window")):
             self.step(name, stereo_eye_size=eye); self.stand(1, 6)
         for name, change in (("half", {"stereo_eye_size": "half"}), ("auto", {"stereo_eye_size": "auto"}), ("3D off", {"stereo_mode": "off"}), ("3D on", {"stereo_mode": "sbs"})):
             self.step(name, **change); self.shot("still")
     def widthfg_(self):  # a start of its own: NVIDIA's library loads for up to 7 s, and a size that changes meanwhile stands still for as long (r35)
-        self.step("width quality")
+        self.step("width quality"); self.stand(1, 8)
         if not re.search(r"fg12: (ready|unavailable).*\(init thread", self.log()): self.wrong("Frame Generation's library hasn't loaded, though 3D has been on since the start")
         for name, mode in (("3D off", "off"), ("3D on", "sbs")): self.step(name, stereo_mode=mode); self.pause(3)
         for x in self.steps:
@@ -433,6 +435,14 @@ class Launch:
         for l in self.log().splitlines():
             if re.search(r"fail(ed|ure)|no upscale output|couldn't|look as expected|device removed|differs from this build", l) and not re.search(r"\(fail 0,|lab: ", l):
                 k = re.sub(r"[\d.]+|0x\w+", "#", l); bad[k] = (bad.get(k, (0,))[0] + 1, l)
+        text = self.log(); ends = [s["from"] for s in self.steps[1:]] + [len(text)]
+        for s, end in zip(self.steps, ends):  # teleports and the map load too: the step says what was going on
+            for t, ms in re.findall(r"(?m)^([\d:.]+) .*last step: going on after (\d+) ms", text[s["from"]:end]):
+                if int(ms) >= 500: s["notes"].append(f"no picture for {ms} ms, until {t}")
+        if self.steps:
+            loads = re.findall(r"(?m)^([\d:.]+) .*NVSDK_NGX_D3D12_Init -> (\w+ \([\d.]+ s\))", text); mode = self.set.get("fg.mode")
+            self.steps[-1]["notes"].append(f"Frame Generation's library was loaded {len(loads)} times" + "".join(f"; {t} {how}" for t, how in loads))
+            if self.name == "widthfg" and len(loads) != 1 or mode == "off" and loads: self.steps[-1]["wrong"].append(f"Frame Generation's library was loaded {len(loads)} times")
         if self.steps: self.steps[-1]["notes"] += [f"log, {n} times: {l[-220:]}" for n, l in list(bad.values())[:15]]
         kernel = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(self.began)}")[1]
         (self.dir / "kernel.log").write_text("\n".join(l for l in kernel.splitlines() if re.search("NVRM|nvidia|Xid", l)) + "\n")
