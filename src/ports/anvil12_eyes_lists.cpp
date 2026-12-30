@@ -984,6 +984,8 @@ LONGLONG ticks() {
 // which the game may write anew while the card still reads these.
 UINT64 g_done[glide::queues];  // before the blocks are read
 std::atomic<LONGLONG> g_counting{};  // ticks, of all threads together
+unsigned g_camera_in{~0u};           // the frame whose submissions brought g_camera: one that comes before the main view's block still meets the last frame's
+bool camera_is_now() { return g_camera_in == g_moving.frame || g_set.fault == Settings::stale; }
 template <class Copy>
 bool counted(Block& b, Copy copy) {
   thread_local std::vector<float> rows;
@@ -1074,7 +1076,10 @@ void write_block(Block& b) {
       if (on != last) last = on, starts = rows::starts(on);
       std::vector<camera::Field> stay;
       for (const auto& f : camera::find(data, b.size / 4, g_camera, starts)) rows::sort(on, f, fields, stay);
-      if (glide::counts() && glide::judges(g_camera)) glide::judge(on, fields, b.size, b.judged);
+      if (glide::counts() && glide::judges(g_camera)) {
+        if (camera_is_now()) glide::judge(on, fields, b.size, b.judged);
+        else for (auto* r : on) b.judged.push_back({r, ~0u, glide::Row::early});
+      }
       if (g_set.check) {  // the whole block, slowly
         std::vector<camera::Field> all, listed;
         stay.clear();
@@ -1282,7 +1287,9 @@ void count_blocks(Q* queue, int on, const std::vector<Block*>& read, const std::
     glide::met(b->last, b->wanted, b->held, b->held_for, b->step);
   }
   for (auto* b : changed) {
-    if (!b->rows.empty() && !b->held) glide::written(b->step);
+    // Not for a rule that joins later in the frame: the block's older rows have the distance that they had at its first use, held or not.
+    if (!b->rows.empty() && !b->held && (!b->once_more || g_set.fault == Settings::lag)) glide::written(b->step);
+    if (b->moved && !camera_is_now()) glide::early();
     if (b->again && b->moved) glide::joined(b->once_more);
     if (!b->judged.empty()) glide::judged(b->judged), b->judged.clear();
   }
@@ -1358,6 +1365,7 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
   changed.clear();
   for (auto* b : read)
     if (b && b->changed) changed.push_back(b);
+  const auto camera_before = g_camera;
   std::pair first{true, ~0u};  // of the main view's blocks, the one that is read first
   bool others = false;
   for (auto* b : changed)
@@ -1376,6 +1384,10 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
       if (g_set.generate) generate::camera(b->left.data());
       if (interface_::keeps()) interface_::camera(b->left.data(), b->size / 4);
     }
+  if (glide::counts() && first.second != ~0u) {
+    if (g_camera_in == g_moving.frame && (memcmp(&g_camera.eye, &camera_before.eye, sizeof(g_camera.eye)) || memcmp(&g_camera.right, &camera_before.right, sizeof(g_camera.right)))) glide::camera_again();
+    g_camera_in = g_moving.frame;
+  }
   if (others) g_views.other();
   if (g_camera.known) g_across.store(float(g_camera.across), std::memory_order_relaxed);
   if (g_moving.moves.distance != 0 && !g_camera.known) EYES_NOTE("no block of the main camera seen yet: nothing is moved");

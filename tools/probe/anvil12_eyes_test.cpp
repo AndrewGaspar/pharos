@@ -590,7 +590,7 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateQueryHeap(&qh, IID_PPV_ARGS(&visibility)));
 
   // Views: written once to a heap of the CPU's, copied into the shader's for every pass.
-  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, solid_table, plain_solid_table, plant_table, planted_table, skin_table, figure_table, stream_table, streamed_table, expose_table, exposed_table, kinds };
+  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, solid_table, plain_solid_table, plant_table, planted_table, skin_table, figure_table, stream_table, streamed_table, expose_table, exposed_table, before_table, kinds };
   static_assert(kinds <= 32);
   const auto srv = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT64 first, UINT n) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};
@@ -621,7 +621,7 @@ int picture(UINT frames, double stand, const char* file) {
   uavs(cull_table, 0, seen.Get(), 4, 1024), uavs(cull_table, 1, args.Get(), 0, 16), uavs(cull_table, 2, predicate.Get(), 0, 16), uavs(cull_table, 3, instances.Get(), 0, 64);
   srv(shade_table, 1, reserved.Get(), 16, 0, 64), uavs(shade_table, 4, image[0].Get(), 0, 0);
   uavs(pattern_table, 4, image[1].Get(), 0, 0);
-  srv(shade_table, 3, fed.Get(), 4, 0, 64), srv(shade_table, 4, kept.Get(), 16, 0, 64), uavs(once_table, 5, kept.Get(), 16, 64);
+  srv(shade_table, 3, fed.Get(), 4, 0, 64), srv(shade_table, 4, kept.Get(), 16, 0, 64), uavs(once_table, 5, kept.Get(), 16, 64), uavs(before_table, 5, kept.Get(), 16, 64);
   uavs(old_table, 4, old_image.Get(), 0, 0), srv(show_table3, 2, old_image.Get(), 0, 0, 0);
   srv(remember_table, 3, seen.Get(), 4, 0, 1024), uavs(remember_table, 5, reserved.Get(), 16, 64);
   srv(show_table, 2, image[0].Get(), 0, 0, 0), srv(show_table2, 2, image[1].Get(), 0, 0, 0);
@@ -1022,11 +1022,14 @@ int picture(UINT frames, double stand, const char* file) {
   // EYES_BEHIND=N: from frame N on, for ten frames (EYES_BEHIND_FOR), the GPU begins with a frame only when the next one is submitted too. EYES_BEHIND_ON=2: only
   // the other queue does, and it alone reads a block of its own. EYES_SETTLED=1: the GPU is done with each frame before the next one.
   // EYES_NEIGHBOUR=1: with EYES_FREEZE, a row that no shader reads changes in the block `own`, as in a neighbour that a view reaches into.
+  // EYES_BEFORE=1: a submission comes before all others of the frame and reads a block of its own, where the row holds the last frame's camera. 2: and the last frame's main block.
   // EYES_MIXED=N: a row holds this frame's camera, and in every Nth frame the last one's.
   frozen = getenv("EYES_FREEZE");
   const UINT behind = number("EYES_BEHIND"), behind_for = number("EYES_BEHIND_FOR") ? number("EYES_BEHIND_FOR") : 10;
   const bool apart_queue = number("EYES_BEHIND_ON") == 2, settles = getenv("EYES_SETTLED"), neighbour = getenv("EYES_NEIGHBOUR");
-  const UINT mixed = number("EYES_MIXED");
+  const UINT mixed = number("EYES_MIXED"), comes_before = number("EYES_BEFORE");
+  Lists soonest;
+  if (comes_before) soonest.make();
   UINT64 owed = 0;
   std::atomic<bool> stop{};
   // EYES_GENERATE=1: the game asks Streamline for frames at 4x (anvil12_streamline_standin.cpp). What the generator gets is printed.
@@ -1247,6 +1250,13 @@ int picture(UINT frames, double stand, const char* file) {
       for (int i = 0; i < 3; ++i) own[20 + i] = float(camera_at(frame).before.beside(stand).eye[i]);
     memcpy(mapped + at + own_at, own, sizeof(own));
     if (apart_queue) memcpy(mapped + at + own_at + 2048, own, sizeof(own));
+    if (comes_before) {
+      const auto last = camera_at(frame).before.beside(stand);
+      float theirs[32 * 4]{};
+      for (int i = 0; i < 3; ++i) theirs[20 + i] = float(last.eye[i]);
+      memcpy(mapped + at + own_at + 2048, theirs, sizeof(theirs));
+      if (comes_before == 2) memcpy(mapped + simulates_at, scene(camera_at(frame ? frame - 1 : 0), stand).v.data(), scene_size);
+    }
     for (UINT k = 0; solids && k < 2; ++k) {
       const auto f = camera_at(frame);
       const M view = there.to_view(), camera = lens(fx * f.zoom, fy * f.zoom, f.jx, f.jy) * view, last = lens(fx * f.zoom_before, fy * f.zoom_before, f.jx, f.jy) * view, object{{{.9, 0, 0, 11.4}, {0, 1, 0, 13}, {0, 0, .7, 3.6}, {0, 0, 0, 1}}}, all = k ? camera : camera * object, all_last = k ? last : last * object;
@@ -1265,7 +1275,7 @@ int picture(UINT frames, double stand, const char* file) {
     const UINT base = slot * 32;
     for (UINT t = 0; t < kinds; ++t) {
       dev->CopyDescriptorsSimple(table - 2, place(visible.Get(), (base + t) * table + 2), place(staging.Get(), t * table + 2), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + ((t >= depth_table && t < scrap_table) || t == stream_table || t == expose_table ? simulates_at : at), scene_size}, b{upload->GetGPUVirtualAddress() + at + own_at + (apart_queue && t == once_table ? 2048 : 0) + (t == solid_table ? 512 : t == plain_solid_table ? 1024 : 0), 512};
+      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + ((t >= depth_table && t < scrap_table) || t == stream_table || t == expose_table || t == before_table ? simulates_at : at), scene_size}, b{upload->GetGPUVirtualAddress() + at + own_at + ((apart_queue && t == once_table) || t == before_table ? 2048 : 0) + (t == solid_table ? 512 : t == plain_solid_table ? 1024 : 0), 512};
       dev->CreateConstantBufferView(&a, place(visible.Get(), (base + t) * table));
       dev->CreateConstantBufferView(&b, place(visible.Get(), (base + t) * table + 1));
     }
@@ -1764,13 +1774,20 @@ int picture(UINT frames, double stand, const char* file) {
     if (drops_of == 4) std::swap(all[1], all[2]);
     all[workers + 1] = last.list.Get(), all[workers + 2] = out.list.Get();
     auto* c = async.open(slot);
-    dispatch(c, later.Get(), once_table, 1, 1);
+    if (!comes_before) dispatch(c, later.Get(), once_table, 1, 1);  // else this shader only runs before the main block
     CHECK(c->Close());
     // As in Resynced: a few on their own, many together, then the other queue's, and it goes on when that is done.
     // EYES_HOLD=1: the GPU begins with the frame when all of it is submitted, so every submission is still unread when the next one comes.
     const bool lags = behind && frame >= behind && frame < behind + behind_for;
     if (holds || lags) CHECK((lags && apart_queue ? other_queue : queue)->Wait(barrier.Get(), ++barriers));
     CHECK(queue->Wait(turns.Get(), frame * 2));
+    if (comes_before) {
+      auto* b = soonest.open(slot);
+      dispatch(b, later.Get(), before_table, 1, 1);
+      CHECK(b->Close());
+      ID3D12CommandList* one[] = {b};
+      queue->ExecuteCommandLists(1, one);
+    }
     queue->ExecuteCommandLists(1, all), queue->ExecuteCommandLists(workers + 2, all + 1);
     CHECK(queue->Signal(turns.Get(), frame * 2 + 1));
     CHECK(other_queue->Wait(turns.Get(), frame * 2 + 1));

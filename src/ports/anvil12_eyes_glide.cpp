@@ -32,7 +32,7 @@ struct Look {
   UINT64 after[queues]{};
 };
 struct Seen {
-  unsigned times[4]{};  // by Row::Whose
+  unsigned times[5]{};  // by Row::Whose
 };
 struct State {
   Queue of[queues];
@@ -41,7 +41,7 @@ struct State {
   std::string longest_by;
   std::map<std::string, std::pair<unsigned, unsigned>> by;  // by shader and size: blocks, the longest run
   unsigned step{1}, steps{}, lagging{}, waits{}, longest_wait{};
-  unsigned recorded{}, ahead{}, furthest{}, joined[2]{};
+  unsigned recorded{}, ahead{}, furthest{}, joined[2]{}, early{}, again{};
   LONGLONG ticks{};
   std::vector<double> near_by[3];
   double lens[2]{};
@@ -86,11 +86,17 @@ void say(unsigned frame, double apart) {  // with g_lock, so nothing here may as
   QueryPerformanceFrequency(&hz);
   ACO_LOG("eyes: glide count: rows moved after a block's first use: %u blocks later in the same frame, %u in a later one; the count itself takes %.0f us a frame, of all threads together", g.joined[0], g.joined[1],
           double(g.ticks) * 1e6 / double(hz.QuadPart) / n);
+  ACO_LOG("eyes: glide count: blocks moved before the main camera of their frame was known: %u; that camera changed again within a frame %u times", g.early, g.again);
   std::vector<std::pair<std::string, std::string>> lines;
   for (const auto& [rule, rows] : g.rows) {
     std::string text, never;
+    unsigned early = 0;
     for (const auto& [row, seen] : rows) {
       const auto& t = seen.times;
+      if (row == ~0u) {
+        early = t[Row::early];
+        continue;
+      }
       const auto at = " " + std::to_string(row);
       if (t[Row::now] || t[Row::before]) text += at + (t[Row::now] && t[Row::before] ? " BOTH" : "") + " now " + std::to_string(t[Row::now]) + " before " + std::to_string(t[Row::before]) + ",";
       else if (!t[Row::part]) never += at;
@@ -102,6 +108,7 @@ void say(unsigned frame, double apart) {  // with g_lock, so nothing here may as
       for (const auto& r : rule->relatives) text += " r" + std::to_string(r.from) + "-" + std::to_string(r.to);
       text += ',';
     }
+    if (early) text += (rows.size() == 1 ? " only met before the camera of its frame, " : " not judged before the camera of its frame, ") + std::to_string(early) + " times,";
     if (text.empty()) continue;
     text.pop_back();
     lines.push_back({rule->group + "/" + std::to_string(rule->size) + " " + rule->digest, text});
@@ -180,6 +187,14 @@ void judged(const std::vector<Row>& all) {
   std::lock_guard guard(g_lock);
   for (const auto& r : all) ++g.rows[r.rule][r.row].times[r.whose];
 }
+void early() {
+  std::lock_guard guard(g_lock);
+  ++g.early;
+}
+void camera_again() {
+  std::lock_guard guard(g_lock);
+  ++g.again;
+}
 void joined(bool same_frame) {
   std::lock_guard guard(g_lock);
   ++g.joined[!same_frame];
@@ -223,7 +238,7 @@ void frame() {  // at a present, before the distance changes
   else ++g.step, ++g.steps, g.longest_wait = std::max(g.longest_wait, std::exchange(g.waits, 0u));
   if (g.frames < g_every) return;
   say(g_frame, apart);
-  g.frames = g.blocks = g.held = g.most_held = g.free_frames = g.longest = g.steps = g.longest_wait = g.recorded = g.ahead = g.furthest = g.joined[0] = g.joined[1] = 0, g.ticks = 0;
+  g.frames = g.blocks = g.held = g.most_held = g.free_frames = g.longest = g.steps = g.longest_wait = g.recorded = g.ahead = g.furthest = g.joined[0] = g.joined[1] = g.early = g.again = 0, g.ticks = 0;
   g.by.clear(), g.lens[0] = g.lens[1] = 0;
   for (auto& v : g.near_by) v.clear();
 }

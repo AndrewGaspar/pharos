@@ -282,10 +282,31 @@ glide_count() {
   # A view that reaches into its neighbour: that is new in every frame, the moved row isn't.
   EYES_FREEZE=1 EYES_NEIGHBOUR=1 EYES_BEHIND=76 EYES_BEHIND_FOR=100 run count-neighbour "$set" picture 200 0 eye
   counted count-neighbour && has count-neighbour "still read: $own: 50 blocks" || bad "a block whose neighbour changes is taken for new"
+  # The same block, held, and later in the frame a second rule joins: it keeps the distance of its first use, so a glide still waits for it. Without the main
+  # block's rule nothing else holds the glide up.
+  rules=("$eye" "$later own 5 512 5 later")
+  EYES_FREEZE=1 EYES_NEIGHBOUR=1 EYES_BEHIND=76 EYES_BEHIND_FOR=100 run count-joined "$set" picture 200 0 eye
+  counted count-joined && has count-joined ' 1[.]00 of them as they were and still read, at most 1, none in 0 of 50' && has count-joined 'first use: 50 blocks later in the same frame' && has count-joined 'could have made [01] steps' || bad "a held block counts as up to date once a rule joins"
+  if [[ $GPU == software ]]; then
+    broken=1; EYES_FREEZE=1 EYES_NEIGHBOUR=1 EYES_BEHIND=76 EYES_BEHIND_FOR=100 run count-lag "$set fault=lag" picture 200 0 eye; broken=
+    counted count-lag || bad "no count with a lost lag"; has count-lag 'could have made [01] steps' && bad "nobody notices that a held block loses its lag"
+  fi
   # One that only the other queue reads, and only that queue is behind.
   rules=("$main" "$eye" "$later own 5 512 5 later")
   EYES_FREEZE=1 EYES_BEHIND_ON=2 EYES_BEHIND=76 EYES_BEHIND_FOR=100 run count-queue "$set" picture 200 0 eye
   counted count-queue && has count-queue "still read: $later/512: 50 blocks" || bad "what only the other queue reads isn't counted"
+  # A submission that comes before the main block's still meets the last frame's camera: what it reads isn't judged, and the rule is named. Its row holds the last frame's.
+  rules=("$main" "$eye" "$later own 5 512 5 later")
+  EYES_WALK=1 EYES_BEFORE=1 run count-before "$set" picture 200 0 eye
+  counted count-before && has count-before 'before the main camera of their frame was known: 50; that camera changed again within a frame 0 times' && ! said count-before "rows of own/512 $later: 5 " &&
+    said count-before "rows of own/512 $later: only met before the camera of its frame, [1-9]" || bad "a row is judged by the last frame's camera"
+  # The same with the last frame's main block in front: then the camera changes twice in each frame.
+  EYES_WALK=1 EYES_BEFORE=2 run count-again "$set" picture 200 0 eye
+  counted count-again && has count-again 'that camera changed again within a frame (49|50) times' || bad "a main camera that changes twice in a frame isn't counted"
+  if [[ $GPU == software ]]; then
+    broken=1; EYES_WALK=1 EYES_BEFORE=1 run count-stale "$set fault=stale" picture 200 0 eye; broken=
+    counted count-stale || bad "no count with the last frame's camera"; said count-stale "rows of own/512 $later: 5 now [1-9]" || bad "nobody notices that a row is judged by the last frame's camera"
+  fi
   # Rows that a rule names and that never hold the camera, and those that aren't found by value.
   rules=("$main" "$shade own 5 512 5,30 shade" "$shade clips 5 512 c12 shade")
   EYES_WALK=1 run count-never "$set groups=main,own,clips" picture 200 0 eye

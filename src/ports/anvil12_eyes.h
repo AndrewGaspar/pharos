@@ -49,8 +49,10 @@ struct Settings {
   // without a second one never end; rays: ray tracing that begins doesn't stop the right eye's lists.
   // still: what NVIDIA's held-off generator does with the finished picture isn't repeated for the right eye; once: until that was noticed.
   // quads: what the game draws after its HUD's pass isn't noticed. narrow: the room for what runs once has to grow within a list; full: and may not.
-  // few: a recorded frame has room for one block of a kind. whole: the glide's count takes a block for new when any of its rows is; direct: it only sees what the direct queues read.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads, narrow, full, whole, direct, few } fault{};
+  // few: a recorded frame has room for one block of a kind. whole: the glide's count takes a block for new when any of its rows is; direct: it only sees what the direct queues read;
+  // stale: it judges a row by the last frame's camera until this frame's is known;
+  // lag: a rule that joins later in the frame makes a held block count as up to date.
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads, narrow, full, whole, direct, few, stale, lag } fault{};
 };
 extern Settings g_set;
 
@@ -574,11 +576,13 @@ void written(unsigned& step);
 struct Row {
   const rows::Rule* rule;
   UINT row;
-  enum Whose : UINT8 { now, before, part, none } whose;  // part: of a matrix that starts at a row before it; none: the camera isn't found there
-};
+  enum Whose : UINT8 { now, before, part, none, early } whose;  // part: of a matrix that starts at a row before it; none: the camera isn't found there; early: not judged,
+};                                                              // as this frame's camera wasn't known yet
 bool judges(const camera::Main& camera);  // whose camera a row holds: only in some frames, and only while the two stand clearly apart
 void judge(const std::vector<const rows::Rule*>& rules, const std::vector<camera::Field>& fields, UINT size, std::vector<Row>& rows);
 void judged(const std::vector<Row>& rows);
+void early();                  // a block with moved rows was written before this frame's camera was known
+void camera_again();           // the main camera changed a second time within a frame
 void joined(bool same_frame);  // a rule came to a block that had been used already, and moved more of its rows
 void took(LONGLONG ticks);     // the count itself
 void upscaled(unsigned recorded_in);  // DLSS for both eyes is submitted

@@ -1669,7 +1669,10 @@ the picture of today to the bit; the validation layer. Runs that must fail: the 
 | `DLSS recorded in another frame than submitted` | how often shift and blocks would mean different distances |
 | `nearer than this at 2, 5 and 10 % of the picture` | metres, at the nearest and in the middle of these frames, how far that is in front of the screen in percent of the width, lens and distance |
 | `rows moved after a block's first use` | blocks that a rule joined later, in the same frame or a later one: the first line judges a block at its first use and doesn't know of these. And the time that the count itself takes |
+| `blocks moved before the main camera of their frame was known` | submissions that come before the main view's block still meet the last frame's camera, so their rows aren't judged; a rule met only there is named. And how often that camera changed twice within a frame: only if that is 0 can the marks be trusted |
 | `rows of <group>/<bytes> <shader>` | since the start, in about every fourth frame, at no fixed step, in which the two cameras stand 5 mm or more apart: how often a row held this frame's (`now`) and the last one's (`before`). `BOTH` with many of each: no mark is right for it; with a few of one: a chance hit. `never found`: listed, and the camera wasn't there. `not found by value`: `c` and `r` rows, which need a mark from the shader |
+
+*Reading it:* the percent in front of the screen goes by the longest lens of these frames, so it is an upper bound where the lens changes. While the game's map is open the main camera stands still (r36: all 120 frames), so only lines from play count. Where the main block stays the same to the byte, no camera of the frame is noted: all blocks then count as moved before it, and no row is judged. A block still read is named after the last shader with a rule that read it, which can be the frame before's.
 
 A recorded frame (`record=`) has room for 96 blocks of the G-buffer; those that a `look` rule names no longer take part in that and have 96 of their own. r35 and r36 lost the motion blur's block to the limit.
 
