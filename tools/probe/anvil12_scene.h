@@ -66,20 +66,22 @@ struct Frame {
   Camera now, before;
   double jx, jy;
   bool spot{};
+  double zoom = 1;  // a lens so many times longer
 };
 constexpr double fx = 1.357995, fy = 2.414214;
 [[maybe_unused]] Out scene(const Frame& f, double s) {
   const Camera c = f.now.beside(s), p = f.before.beside(s);
-  const M proj = lens(fx, fy, f.jx, f.jy);
+  const double x = fx * f.zoom, y = fy * f.zoom;
+  const M proj = lens(x, y, f.jx, f.jy);
   Out o(scene_size);
   o.put(64, c.to_world()), o.put(128, p.to_world()), o.put(192, c.rotation());
   o.put(256, c.to_view()), o.put(320, c.rotation().turned()), o.put(384, p.rotation().turned());
   o.put(448, proj), o.put(512, proj * c.to_view()), o.put(576, proj * p.to_view()), o.put(640, proj);
-  o.put(704, c.to_world() * unlens(fx, fy, f.jx, f.jy)), o.put(768, proj * c.rotation().turned());
+  o.put(704, c.to_world() * unlens(x, y, f.jx, f.jy)), o.put(768, proj * c.rotation().turned());
   // On the spot nothing tells the previous position from this one, so it moves with this frame's: a known limit.
   o.put(912, c.eye, 1, 7), o.put(928, f.spot ? c.eye : p.eye, 1, 0), o.put(944, c.eye, -1, 1);
   o.put(960, (proj * p.to_view()).turned());
-  o.put(1024, (p.to_world() * unlens(fx, fy, f.jx, f.jy)).turned());
+  o.put(1024, (p.to_world() * unlens(x, y, f.jx, f.jy)).turned());
   // Things that must stay: a direction, a snapped grid's origin, sizes.
   const double sun[3] = {.36, .48, .8}, grid[3] = {-6272, 2312, 0}, size[3] = {1920, 1080, 1. / 1920};
   o.put(1200, sun, 1, 0), o.put(1216, grid, 1, 8), o.put(1232, size, 1, 1. / 1080);

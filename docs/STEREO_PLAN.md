@@ -464,7 +464,7 @@ Built 2026-12-28. Everything that changes the picture is off by default. It has 
   - **The lamps get their own frame's camera** (*captured, static*). In all 13 captured frames with such copies they are in the submission that also holds all 200 to 216 blocks of the main view's size, and no earlier submission of the frame has one.
     The DLL reads all blocks of a submission before it moves anything, so a turn doesn't give lamps the last frame's direction, although their copies come first in the list. If a frame were ever split differently, they would get it; nothing in the log would say so.
 - **Group `tiles`:** the rule for `DeferredLightingTilingClassifier*` alone, taken out of `light`. It is the candidate for the dark squares.
-- **Group `debris`:** rows 9 and 13 of `b0/space4` for one solid draw without a name, chosen by its shader's digest. *Captured:* it draws into the G-buffer in a pass of its own, 2 to 8 times a frame, and is the only such draw whose matrix carries an object, so neither `main` nor the search moves it. Its matrices are those of transparent particle draws of the same frame.
+- **Group `debris`:** rows 9 and 13 of `b0/space4` for one solid draw without a name, chosen by its shader's digest. *Captured:* it draws into the G-buffer in a pass of its own, 2 to 8 times a frame, and its matrix carries an object, so neither `main` nor the search moves it. It isn't the only such draw, as this page said until dev.8: see "Cannonballs and gulls". Its matrices are those of transparent particle draws of the same frame.
   **That it is the dark flying debris is inferred, and one thing doesn't fit:** it has the motion target bound, but at the chips' pixels r19's motion texture holds what is around them. In two captures it doesn't occur. The rule takes this shader out of the group `materials`.
 - **3D that can't start is given up after three attempts.** Each made all copies again (197 ms in r19), about every 10 s. Switching it off and on starts anew. *Tested in software.*
 
@@ -794,6 +794,27 @@ Reading those shaders would settle it without a run: about 20 pipelines, whose s
 **Rain is solved, the dark debris isn't** (*live, r19, 0.065 m*). With `particles` 82 blocks a frame move and near streaks shift by up to about 45 pixels. It also takes away most of the white splashes that only the right eye had: they had stayed at the left eye's place while the rail and Edward moved, so nothing hid them any more (inferred). Some are left, for another reason: "White splashes in the right eye" below.
 The dark flying pieces shifted by 0 pixels in four of four places. **With the group `debris` they shift by about 5 pixels** (*live, r21*).
 
+### Cannonballs and gulls: solid things with a camera of their own (group `solids`, dev.9)
+
+**Seen by the person** (2026-12-29, playing dev.8): the depth of the gulls on a dock is wrong. *Measured* in a recording of both eyes at 3840x2160, 0.065 m, screen at 4 m:
+
+| what | offset between the eyes |
+|---|---|
+| infinity: each eye's picture is moved by 24 pixels (black columns at its edge) | 48 |
+| each group of gulls, near and far | 47 to 49 |
+| planks and edges of the dock under and beside them | 26 to 35 |
+| a crate farther away | 36 |
+
+So the gulls get the shift for the screen's distance and nothing of the eye's own place. In the lab's r25 the gulls of the game's benchmark have it too: 11.99 to 12.01 pixels in a picture 960 wide, as the cloud.
+
+- **The same fault on a draw we know** (*measured in r22's pair, no convergence*): cannonballs in flight, vertex shader `3703c3c6…`, have 0 pixels at 9.2 m (18 are due) and 0 at 31 m (5.5 are due). Nobody had noticed.
+- **Why** (*recorded, 44 frames of r18 to r26*): 14 vertex shaders without a name draw into the G-buffer with a block of 512 bytes in `b0/space4`: rows 0 to 3 the thing's place, from row 9 camera x place, from row 13 the same for the last frame. In all 1,605 such blocks row 9 is the main camera times rows 0 to 3. Three shaders have a place in it: the debris, which moves since dev.4, the cannonballs, and `72158dd2…`, which nobody has identified. In 11 it is the camera alone.
+- **Rule:** rows 9 and 13 for every unnamed draw with the G-buffer's formats, by kind, as for rain. A block without a matrix to clip space there stays as it is. dev.9 is dev.8's DLL with this rule and `solids` in `groups`.
+- *Tested in software* (`solids*` in `tools/lab/eyes-test`, with the shipped lines of the row list): a thing with a place in its block and one without are where a camera beside the left one sees them (at most 8 pixels differ), also when the group is switched on while the program runs. Without the group 1,220 pixels differ, with row 9 alone 4,400. **Not run in the game yet.**
+- *Unknown:* the gulls' shader. That they use such a block is inferred from the same symptom. If it isn't so, the rule doesn't help them.
+- *Limit:* a G-buffer of the same formats for another camera (a mirror, a portrait) would be moved too. *Captured:* in 15 frames every such draw goes into one set of targets with one projection. The inventory is in no capture. Pipelines with a second set of formats (28,61,29,61,61) exist, but no captured draw uses one, so the rule leaves them out.
+- **Two gaps** (*captured, from the review*): one draw a frame into the main depth alone (`5029e63a…`, after the G-buffer) has such a block and no colour target, so no rule moves it; what it is isn't known. And two vertex shaders draw 20 to 56 times a frame into the G-buffer with 512 bytes in `b0/space3`, which the recordings leave out.
+
 - *Measured in r16's pairs:* at 0.01, 0.03 and 0.065 m every rain streak has a shift of exactly 0 pixels. What does shift there is rope.
 - *Static:* the game's own rain shaders (`DrawRainDrops…`, `DrawRainFlurry3D`) place a drop with row 32 of the main block, which moves. Drops drawn by them should have shifted. So the visible streaks probably come from the 44 unnamed particle draws (inferred). Which draw makes which streak isn't known.
 - *Captured (r17):* those 44 draws have a matrix to the picture in **row 9** of a 512-byte block. In 20 it is the camera's own. **In 24 it carries an object too,** and our search skips those, because it only accepts matrices with the camera at their centre.
@@ -922,6 +943,49 @@ DLSS's parameters can still name a texture that the game has released. Such name
 
 - **Edward's hair is lit more brightly,** by lantern light in photo mode and by daylight in the running game (*measured:* 16, 13, 9 against 11, 11, 8 of 255). It grows with the distance and is there with `main` alone. The cause: the hair asks its shadow maps from the moved camera with matrices of the unmoved one (static; ANVIL12_VIEW.md, "Hair too bright"). The cure is built: `hairlight` ("Third build"). It ran without harm in r21, but the hair was already equal in that light, so the cure isn't shown. No rule of the group `hair` reaches it.
 - **White splashes** in the running game, above. At 0.5 m missing pieces of the cloth on the rail (r18, not seen at 0.065 m).
+
+### Missing plants in the right eye
+
+**Seen by the person** (*live, dev.8, 30 December 2026, 0.065 m*): much of the ground's grass and some ferns are missing in the right eye. What is there has the right depth; trees, shrubs and flowers are whole. At that point the right eye had got fresh copies of everything 3.5 minutes before, with a cutscene and a newly loaded place since.
+
+**Probable cause** (*static, from the shaders; not seen running*):
+
+- `ProcessScatteringOutput` lays plants out in clusters. Each cluster takes a slot of a large table from a list of free ones on the card, in the order in which the threads come. It writes the slot's number, the count and the bounds to a buffer that the CPU seems to read back (inferred). `InstanceStorageDeallocate` puts slots back by numbers from the CPU.
+- Both passes run once for each eye, but the CPU only sees the left eye's numbers. If the threads come in another order in the right eye, the game draws cluster A by its number and finds cluster B there: with A's count and bounds. Slots given back by the wrong number come on top.
+- So it can already go wrong with the first clusters after a fresh copy; it needs no slow drift.
+
+**The cure:** `[eyes] share=plants`. Both passes run once, on the left list, and the right eye's buffers get what the left ones hold after them, as with the splashes. The table has 209,780,736 bytes, and which part a pass writes is only known on the card, so all of it is copied. The log says in how many frames that happens and how long it takes on the card. Copying the whole table doesn't mix up the eyes: `MPHAddGPUIRInstances`, which also writes there in every eye, puts each instance back in its own place (static).
+Tests: `eyes-test`, the cases `plants-*`, where the eye's place decides the order. Not run in the game yet.
+
+**The same pattern elsewhere** (static, all compute shaders in the bank that take a number from a counter on the card): no other free list whose numbers go back through the CPU was found. Two suspects for another reason, a state of their own that lives on from frame to frame in each eye. Nobody has reported either:
+
+| | What | What a pair of pictures would show |
+|---|---|---|
+| Rain | `SimulateRainDrops`, `SpawnRainSplashes`, `InitializeRainDrops`: new drops take random numbers from a counter on the card, so the order of the threads decides which drop gets which. The drops' pass runs in nearly every captured frame. In r19 near streaks were shifted as they should be, so they agree at least for a while | after some minutes of rain: single near streaks, or splashes on the deck, that one eye has and the other doesn't. Good: the same ones in both, near ones further apart |
+| Foam on water | `WaterVolumetricFoam_Generate`, `…_Simulate`: particles that live on, with places taken by a counter | clumps of foam or spray at the bow and at breaking waves that only one eye has, or of another shape |
+
+### Three more cures in the same build (30 December 2026)
+
+*Built, not run in the game.* What the software runs have shown is said at each.
+
+- **Finished figures in new buffers no longer make the right eye start again** (rule `watch same`, the skinning's shaders). *Live,* the person's evening with dev.8: the right eye started again 15 times in 39 minutes, each time
+  about 0.3 s flat; 12 times because the finished skinning of a figure was copied into a buffer made for it. *Static:* in all captures only the skinning writes the buffer that it comes from, and it reads no camera, so both eyes'
+  figures are the same. Such a buffer now stays shared, as long as it is filled in one frame only. Filled again in a later frame it gets its copy as before, and the right eye starts again once.
+- **Another shift of the pictures alone no longer begins the generators' history anew.** The shift is the screen's distance in pixels, and it follows the lens. Motion now has the change added, for each eye with its sign, and the
+  matrix to the frame before knows that frame's shift. The history still begins anew if a frame was left out, if DLSS begins anew, if the distance or the groups change, if the eyes change sides, and with the HUD's way.
+  The log says which: `the history begins (...)`.
+- **`[stereo] max_crossed`**, percent of the picture's width, 0 = off: the rule of "Close-ups and long lenses". The depth is looked at in every frame, 18 rows of 60 places of the left eye's; it is used only at a cut, after the card
+  is idle, and only looks at the new shot whose lists were sent count. If the lens glides back into play without a cut, the distance comes back in one step after half a second. *Not tested:* a card that isn't idle in time.
+  *Known limit:* a zoom into a close-up without a cut, slower than 1.25 times a frame, changes nothing until the next cut.
+- *Tested in software,* each with dev.8's DLL too, where it fails: plants (at most 8 pixels differ, instead of 5,803), a figure in a new buffer (no new start), a screen that comes nearer (the history goes on, no generated picture is missing),
+  a cut to a long lens with and without something near (13.1, 21.9 and 18.0 mm apart, as calculated), a cut that only the lens tells, the next frame's DLSS recorded early, a glide back into play. The picture of a camera that stands there anyway is the measure.
+
+### The interface, written down for some frames (30 December 2026)
+
+*Built and tested in software, not run in the game.* For the rule that puts markers at their target's depth: `[eyes] interface_keep=1` at the start, then `interface=N` with a new number N at any time while 3D is on. For `interface_frames` frames (120)
+each call of the interface's shader (`watch interface`) is written to `interface-N/frames.jsonl` beside the log: its block, vertices, indices, list of elements and masks, textures by number and size, the target, and the main camera of that frame.
+Each distinct content is a file in `buffers/`; a gigabyte is the most. `tools/lab/eyes-interface` reads it. It reads only what the CPU has written, so what the card itself writes into such a buffer is called unknown.
+Off by default, and it changes nothing in the picture. *The folder holds pieces of the game: it stays out of the repository.*
 
 ### Steps to get there
 

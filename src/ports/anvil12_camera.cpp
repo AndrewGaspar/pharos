@@ -100,7 +100,7 @@ View read(const float* v, size_t count, Main& out) {
     out.right[i] = now(0, i), out.eye[i] = now(3, i);
     out.right_before[i] = before(0, i), out.eye_before[i] = before(3, i);
   }
-  out.across = main(0, 0), out.deep = main(2, 2), out.near_by = main(3, 2);
+  out.across = main(0, 0), out.tall = main(1, 1), out.deep = main(2, 2), out.near_by = main(3, 2);
   out.known = true;
   return View::main;
 }

@@ -239,6 +239,7 @@ NVSDK_NGX_Result evaluate(L* list, const NVSDK_NGX_Handle* handle, const NVSDK_N
     ACO_LOG("eyes: frame %u: DLSS #%u: left %s, right %s with %zu textures of its own%s%s%s", frame, n, aco::ngx::result_str(result), aco::ngx::result_str(other), own.size(),
             shared.empty() ? "" : ", shared: ", shared.c_str(), again ? ", history begins anew" : "");
   if (NVSDK_NGX_FAILED(other)) return fail("the right eye's DLSS failed"), result;
+  comfort::look(list, params, reset != 0);
   const UINT width = UINT(image->GetDesc().Width);
   const int by = std::max(0, screen_shift(width));
   if (by > 0) shift(list, right, {image, twin_of(image)}, by);

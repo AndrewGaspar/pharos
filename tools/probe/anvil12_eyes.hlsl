@@ -170,6 +170,63 @@ Targets gbuffer(F i) {
   o.motion = float4(m.x >> 4, (m.x & 15) << 4 | m.y >> 8, m.y & 255, 255) / 255;
   return o;
 }
+// EYES_SOLIDS=1: a thing whose own block holds camera x place, now (own, rows 9 to 12) and in the last frame (13 to 16). Nothing moves between the frames:
+// if only one of the two gets the eye's distance, the colour shows it.
+P solid(uint v : SV_VertexID) {
+  float2 q = float2(v & 1, v >> 1);
+  float3 at = float3(q.x - .5, 0, q.y - .5);
+  if (small.x) at = at * .6 + float3(8.8, 14, 2.6);
+  P o;
+  o.p = by_own(9, float4(at, 1));
+  const float4 before = by_own(13, float4(at, 1));
+  o.uv = float2(saturate(.5 + (before.x / before.w - o.p.x / o.p.w) * 10), 0), o.n = small.x + 5;
+  return o;
+}
+Targets solid_pixel(P i) {
+  Targets o;
+  o.a = plain(i), o.b = o.c = o.d = .5, o.motion = 1;
+  return o;
+}
+// EYES_INTERFACE=1: two elements of an interface, drawn as Resynced draws its own: a vertex holds its element's number, and five rows of a list belong to each.
+cbuffer Interface : register(b0, space3) { float4 interface_rows[10]; }
+StructuredBuffer<int4> element_rows : register(t0, space3);
+struct Corner { float4 p : SV_Position; nointerpolation uint n : N; };
+Corner element_corner(float2 at : POSITION, uint n : TEXCOORD1) {
+  int4 where = element_rows[asint(interface_rows[8].y) + n * 5 + 2];
+  Corner o;
+  o.p = float4(at * .04 + where.xy / 100., .5, 1), o.n = n;
+  return o;
+}
+float4 element_pixel(Corner i) : SV_Target { return i.n ? float4(1, .8, .1, 1) : float4(.1, .8, 1, 1); }
+// EYES_PLANTS=1: plants as Resynced lays them out on the ground, in clusters. Each cluster takes a slot from a list of free ones on the card (args_out: how
+// many are taken, then the list), and its plants go there (history_out, four a slot). The CPU reads back which slot it got (predicate_out), draws by that
+// number, and gives the slot back by it. Which cluster gets which slot depends on whose thread comes first. So that this differs for the two eyes on every
+// card and driver, and not by chance, the place of the eye turns the order here.
+static const uint slots = 16;
+[numthreads(16, 1, 1)] void plant_start(uint3 id : SV_DispatchThreadID) { args_out.Store(4 + id.x * 4, id.x), history_out[id.x] = 0; }
+[numthreads(8, 1, 1)] void plant(uint3 id : SV_DispatchThreadID) {
+  uint c = (id.x + uint(scene[57].x * 40 + 4000)) % 8, taken, slot;
+  args_out.InterlockedAdd(0, 1, taken);
+  args_out.InterlockedExchange(4 + taken % slots * 4, 0xffffffff, slot);
+  predicate_out.Store(c * 4, slot);
+  if (slot < slots)
+    for (uint k = 0; k <= c % 4; ++k) history_out[slot * 4 + k] = float4(8.4 + c * .5, 12, 1.2 + k * .5 + small.x % 3 * .15, 1);
+}
+[numthreads(1, 1, 1)] void plant_gone() {  // this slot is free again
+  uint taken;
+  args_out.InterlockedAdd(0, 0xffffffff, taken);
+  args_out.Store((taken - 1) % slots * 4 + 4, small.x);
+}
+P planted(uint v : SV_VertexID, uint i : SV_InstanceID) {
+  float2 q = float2(v & 1, v >> 1);
+  const float4 at = history[small.x * 4 + i];
+  P o;
+  o.p = at.w ? view_clip(at.xyz + float3((q.x - .5) * .35, 0, (q.y - .5) * .4)) : float4(2, 2, 0, 1);
+  o.uv = float2(q.y, 0), o.n = small.y;
+  return o;
+}
+// EYES_FIGURE: what a figure's skinning gives: other places in each frame, the same for both eyes.
+[numthreads(4, 1, 1)] void skin(uint3 id : SV_DispatchThreadID) { history_out[id.x] = float4(9 + id.x * .5, 12, 2 + small.x % 8 * .1, 1); }
 // EYES_PARTICLES=1: particles as Resynced's splashes. They are born where the depth that the eye's own camera sees says, by a camera in a block that no
 // rule moves (own, rows 12 to 15), and live for some frames. So each eye would have others.
 [numthreads(8, 8, 1)] void depths(uint3 id : SV_DispatchThreadID) {  // a fence before a wall: metres along the ray, in 16 bits
@@ -240,9 +297,10 @@ RWTexture2D<float4> composed : register(u0);
   composed[at] = float4((hud.rgb + (1 - hud.a) * scene_picture[at].rgb) * small.x * own[31].x, 1);
 }
 [numthreads(8, 8, 1)] void stamp(uint2 at : SV_DispatchThreadID) { composed[at + uint2(600, 60)] = float4(small.y / 255., hud_picture[uint2(450, 220)].a, own[31].x * .5, 1); }
-// What it runs as "DLSS Frame Generation": between the last picture and this one. `moved_by`: where motion and depth of each place come from, in pixels of theirs.
+// What it runs as "DLSS Frame Generation": between the last picture and this one. `moved_by`: where motion and depth of each place come from, in pixels of theirs. `step`: what the motion has to have more
+// than what it holds there, because the picture was shifted by another distance in the frame before.
 Texture2D<float> depth_picture : register(t2);
-cbuffer Between : register(b0) { int from_new, index, among; int moved_by; }
+cbuffer Between : register(b0) { int from_new, index, among; int moved_by; float step; }
 [numthreads(8, 8, 1)] void between(uint2 at : SV_DispatchThreadID) {  // the pattern beside its mark must arrive to the bit
   uint2 size, guides;
   new_picture.GetDimensions(size.x, size.y);
@@ -258,7 +316,7 @@ cbuffer Between : register(b0) { int from_new, index, among; int moved_by; }
     float away = depth_picture[place];
     // The sky's blue is .07 of which DLSS's stand-in takes nine tenths; the pictures in the last rows are drawn without depth.
     bool sky = abs(now.b - .063) < .008 || outside;
-    if (any(abs(motion_picture[place].xy - wanted) > .001) || (outside && away != 0)) made = float4(0, 1, 1, 1);
+    if (any(abs(motion_picture[place].xy - float2(outside ? 0 : step, 0) - wanted) > .001) || (outside && away != 0)) made = float4(0, 1, 1, 1);
     else if (at.y < size.y - 92 && sky != (away == 0)) made = float4(1, 0, 1, 1);
   }
   if (index == among) result_history[at] = now;
