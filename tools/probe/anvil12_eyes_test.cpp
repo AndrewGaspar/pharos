@@ -636,13 +636,20 @@ int picture(UINT frames, double stand, const char* file) {
     number_at = map<unsigned char>(numbers.Get());
   }
   // EYES_MENU="20:2 80:4 120:0": from which frame on the game asks Streamline for how many pictures; 0: off. EYES_REFLEX=1: it sets Reflex in each frame.
+  // 2: and waits for it. EYES_WORK="0:60 120:0": from which frame on the game works how many milliseconds more on each, after that wait.
   int (*ask_generator)(const void*, const void*){};
   int (*ask_reflex)(const void*){};
+  int (*sleep_reflex)(const void*){};
   if (getenv("EYES_MENU") || getenv("EYES_REFLEX")) {
     HMODULE streamline = LoadLibraryW(L"sl.interposer.dll");
     const auto get = streamline ? reinterpret_cast<int (*)(unsigned, const char*, void**)>(GetProcAddress(streamline, "slGetFeatureFunction")) : nullptr;
-    if (!get || get(1000, "slDLSSGSetOptions", reinterpret_cast<void**>(&ask_generator)) || get(3, "slReflexSetOptions", reinterpret_cast<void**>(&ask_reflex))) printf("FAILED: no Streamline\n"), give_up();
+    if (!get || get(1000, "slDLSSGSetOptions", reinterpret_cast<void**>(&ask_generator)) || get(3, "slReflexSetOptions", reinterpret_cast<void**>(&ask_reflex)) || get(3, "slReflexSleep", reinterpret_cast<void**>(&sleep_reflex))) printf("FAILED: no Streamline\n"), give_up();
   }
+  auto work = [&, more = 0u](UINT frame) mutable {
+    static const std::string all = std::string(" ") + (getenv("EYES_WORK") ? getenv("EYES_WORK") : "");
+    if (const auto at = all.find(" " + std::to_string(frame) + ":"); at != all.npos) more = UINT(atoi(all.c_str() + all.find(':', at) + 1));
+    if (more) Sleep(more);
+  };
   const auto menu = [&](UINT frame) {
     const std::string all = std::string(" ") + (getenv("EYES_MENU") ? getenv("EYES_MENU") : "");
     if (const auto at = all.find(" " + std::to_string(frame) + ":"); at != all.npos) {
@@ -660,6 +667,7 @@ int picture(UINT frames, double stand, const char* file) {
       alignas(8) unsigned char mine[48]{};
       memcpy(mine + 8, id, 16), memcpy(mine + 24, &version, 8), memcpy(mine + 32, &mode, 4), memcpy(mine + 36, &limit, 4);
       if (ask_reflex(mine) != 104) printf("FAILED: Reflex's answer is lost\n"), give_up();
+      if (atoi(getenv("EYES_REFLEX")) == 2 && sleep_reflex(mine) != 105) printf("FAILED: the answer to Reflex's wait is lost\n"), give_up();
       static const auto got = reinterpret_cast<UINT (*)()>(GetProcAddress(GetModuleHandleW(L"sl.interposer.dll"), "standin_reflex"));
       static UINT last;
       if (const UINT now = got(); std::exchange(last, now) != now) printf("Reflex, frame %u: at least %u us\n", frame, now);
@@ -768,6 +776,7 @@ int picture(UINT frames, double stand, const char* file) {
   // EYES_RESIZE=N: other swapchain buffers in frame N. EYES_NEW=N: two buffers filled from what the GPU writes, first used in
   // frames N and N + 30: the base makes copies of them and starts the right eye again.
   const auto number = [](const char* name) { return getenv(name) ? UINT(atoi(getenv(name))) : 0u; };
+  const UINT smaller = number("EYES_SMALLER");
   const UINT resizes = number("EYES_RESIZE"), news = number("EYES_NEW"), drops = number("EYES_DROP");
   // EYES_AHEAD=N: before the present of frame N the game already records a list with a new DLSS, and submits it after that present. With EYES_NEW=N the right
   // eye goes in between, so the list runs for the left one alone. From the next frame on the game uses that DLSS.
@@ -871,6 +880,7 @@ int picture(UINT frames, double stand, const char* file) {
     if (frame >= in_flight) look(frame - in_flight);
     script(frame);
     menu(frame);
+    work(frame);
     if (flips && frame % 16 == 7) flip(frame);
     // The swapchain gets other buffers, at another size and 20 frames later at the first one again. As a game does it: when its own
     // work is done. What the base copies from the pictures comes after that (see `held`), and is the base's to wait for.
@@ -1265,7 +1275,8 @@ int picture(UINT frames, double stand, const char* file) {
         const auto f = camera_at(frame);
         p.set(NVSDK_NGX_Parameter_Depth, depth.Get()), p.set(NVSDK_NGX_Parameter_MV_Scale_X, float(W)), p.set(NVSDK_NGX_Parameter_MV_Scale_Y, float(H));
         p.set(NVSDK_NGX_Parameter_Jitter_Offset_X, float(f.jx * W / 2)), p.set(NVSDK_NGX_Parameter_Jitter_Offset_Y, float(f.jy * H / 2));
-        p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, W), p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, H);
+        const UINT less = smaller && frame >= smaller ? 64 : 0;  // EYES_SMALLER=N: from frame N on DLSS gets a smaller picture
+        p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, W - less), p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, H - less / 2);
       }
       p.set(NVSDK_NGX_Parameter_Color, colour.Get()), p.set(NVSDK_NGX_Parameter_MotionVectors, moves), p.set(NVSDK_NGX_Parameter_Output, upscaled.Get());
       const int fresh_start = frame == upscales_from || anew;

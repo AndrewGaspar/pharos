@@ -892,7 +892,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Sharp textures at low render scales | ? |  |  |
 | Fire and smoke at full detail | ? |  |  |
 | DLSS Frame Generation | lab | The mod's own works in 3D only, off by default. In 2D the game has its own, to 6x in its menu (r1); whether that generates frames under Proton isn't confirmed. | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26 |
-| 2× to 6× and an automatic multiplier | lab | In 3D the mod's page offers 2× to 4×; All three have run in the game (r27). The game's own menu offers 2× to 6× for 2D, fixed counts only (menus only, r1). | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26, r27 |
+| 2× to 6× and an automatic multiplier | lab | In 3D the mod's page offers 2× to 6× and Automatic, up to what the card reports. 2×, 3× and 4× have run in the game (r26, r27); 5×, 6× and Automatic only in the software test. The game's own menu offers 2× to 6× for 2D, fixed counts only (menus only, r1). | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26, r27 |
 | Automatic frame-rate cap with frame generation | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Rate-matched pacing with frame generation \| unknown" |
 | Evenly spaced generated frames | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Rate-matched pacing with frame generation \| unknown" |
 | FSR frame generation | on paper | Both are in its menu (r1), not applied. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "FSR / XeSS Frame Generation \| ships" |
@@ -994,6 +994,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find out: Longer draw distance | Mirage | 4 | 1 | 7 | nobody |  |
 | Find out: Quality modes and render scale during play | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
 | Find out: Sharp textures at low render scales | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
+| Run 5×, 6× and the automatic multiplier in Resynced in 3D, at 165 Hz | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Shadows, Black Flag Resynced | 5 | 4 | 6 | nobody | a mod that loads in the game |
 | Frame generation in 3D in Resynced over the cutscene and the benchmark, with another window taking the focus, and the smudges beside the rigging against 2D | Black Flag Resynced | 4 | 2 | 6 | nobody |  |
 | Add: Settings in the Quiver panel | Mirage | 4 | 2 | 6 | nobody |  |
@@ -1024,7 +1025,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: The lab knows when the game is in the world | Mirage | 3 | 2 | 4 | nobody |  |
 | Add: The lab knows when the game is in the world | Shadows, Black Flag Resynced | 3 | 2 | 4 | nobody | a mod that loads in the game |
 | Give Mirage's textures the bias that DLSS needs below Native, and compare pictures | Mirage | 3 | 2 | 4 | nobody |  |
-| Add an automatic frame generation multiplier for 3D | Black Flag Resynced | 3 | 3 | 3 | nobody |  |
 | Add: 2× to 6× and an automatic multiplier | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |
 | Add: Cloth moves at the frame rate | Black Flag Resynced | 3 | 3 | 3 | nobody |  |
 | Add: Cloth moves at the frame rate | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |

@@ -1287,6 +1287,7 @@ std::mutex& order_of(Q* queue) {  // two queues may share one: nothing in there 
 void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
   if (t_alone) return real<&Q::ExecuteCommandLists>(queue, n, lists);
   Gate gate;
+  generate::begins(queue);
   const bool once = foreign(queue);
   // Without tracing=1 nothing that builds for ray tracing or traces may run for the right eye. It was recorded before it is sent, so this frame's
   // first such list is already known here, and from it on this frame is the left eye's alone; step() then ends 3D.

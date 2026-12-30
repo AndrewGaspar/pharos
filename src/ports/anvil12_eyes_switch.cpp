@@ -871,12 +871,16 @@ void read_settings(bool first) {
   const auto how = either(L"show", mode.empty() ? L"left" : L"sbs");
   g_wish.show = how == "right" ? right_eye : how == "middles" ? middles : how == "sbs" || how == "diff" ? side_by_side : left_eye;
   output::g_difference = how == "diff", output::g_swap = atoi(either(L"swap").c_str()) != 0, output::g_pointer = either(L"cursor", L"depth") == "depth";
-  const auto generation = [&](const wchar_t* key, const wchar_t* own) {  // [fg] too has the shared names; in [eyes] they are `generate`, `multiplier`, `hz`
+  const auto generated = [&](const wchar_t* key, const wchar_t* own) {  // [fg] too has the shared names; in [eyes] they are `generate`, `multiplier`, `hz`
     const auto here = text(own);
-    return unsigned(atoi((here.empty() ? find(frames, key, L"0") : here).c_str()));
+    return here.empty() ? find(frames, key, L"0") : here;
   };
-  const generate::Wish wish{generation(L"enabled", L"generate") != 0, generation(L"multiplier", L"multiplier"), generation(L"target_hz", L"hz"), generation(L"hudless", L"hudless") != 0,
-                            (text(L"hud").empty() ? find(frames, L"hud", L"") : text(L"hud")) == "nearer"};
+  const auto generation = [&](const wchar_t* key, const wchar_t* own) { return unsigned(std::max(0, atoi(generated(key, own).c_str()))); };
+  generate::Wish wish;
+  wish.on = generation(L"enabled", L"generate") != 0, wish.multiplier = generation(L"multiplier", L"multiplier"), wish.automatic = generated(L"multiplier", L"multiplier") == "auto";
+  wish.low = generation(L"count_min", L"count_min"), wish.high = generation(L"count_max", L"count_max");
+  if (!wish.high) wish.high = 6;
+  wish.hz = generation(L"target_hz", L"hz"), wish.hudless = generation(L"hudless", L"hudless") != 0, wish.nearer = generated(L"hud", L"hud") == "nearer";
   generate::want(wish);
   const auto groups = text(L"groups");
   // `separation` is each eye's millimetres from the middle, `distance` the metres between the eyes. The left eye stays where the game's camera is.

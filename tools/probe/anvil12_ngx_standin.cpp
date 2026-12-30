@@ -45,7 +45,7 @@ void* getter() { return reinterpret_cast<void*>(get<T>); }
 void* const slots[] = {setter<void*>(), setter<void*>(), setter<void*>(), setter<int>(), setter<unsigned>(), setter<double>(), setter<float>(), setter<UINT64>(),
                        getter<void*>(), getter<void*>(), getter<void*>(), getter<int>(), getter<unsigned>(), getter<double>(), getter<float>(), getter<UINT64>(), reinterpret_cast<void*>(reset)};
 
-constexpr UINT turns = 8, views = 5;
+constexpr UINT turns = 32, views = 5;  // at 6x a frame takes five turns
 struct Told {  // as in anvil12_eyes_test.cpp
   float to_clip[16], from_clip[16], to_before[16], from_before[16], place[3], up[3], right[3], ahead[3], near_plane, far_plane, tall, shape;
   UINT calls, reset;
@@ -60,6 +60,7 @@ struct Feature {
   ComPtr<ID3D12Resource> history;
   ComPtr<ID3D12DescriptorHeap> heap;
   UINT width, height, turn{}, step;
+  unsigned made_for{};  // pictures between two
 };
 void change(L* l, ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
   D3D12_RESOURCE_BARRIER x{};
@@ -85,6 +86,9 @@ NVSDK_NGX_Result generate(L* list, Feature* f, const NVSDK_NGX_Parameter* params
   auto* output = value<ID3D12Resource*>(params, NVSDK_NGX_DLSSG_Parameter_OutputInterpolated);
   const UINT index = value<UINT>(params, NVSDK_NGX_DLSSG_Parameter_MultiFrameIndex), count = value<UINT>(params, NVSDK_NGX_DLSSG_Parameter_MultiFrameCount);
   if (!picture || !motion || !depth || !output || !index || index > count) return NVSDK_NGX_Result_FAIL_InvalidParameter;
+  // As the real one (Origins, 310.9.16): fewer pictures than it was made for, but not more. EYES_NGX_EXACT=1: just as many, as another library might want it.
+  static const bool exact = setting("EYES_NGX_EXACT") != 0;
+  if (count > f->made_for || (exact && count != f->made_for)) return NVSDK_NGX_Result_FAIL_InvalidParameter;
   const auto d = picture->GetDesc(), o = output->GetDesc();
   if (d.Width != f->width || d.Height != f->height || o.Width != f->width || o.Height != f->height || value<float>(params, NVSDK_NGX_DLSSG_Parameter_MvecScaleX) != float(motion->GetDesc().Width) ||
       !value<UINT>(params, NVSDK_NGX_DLSSG_Parameter_DepthInverted) || !value<UINT>(params, NVSDK_NGX_DLSSG_Parameter_CameraMotionIncluded))
@@ -124,7 +128,7 @@ EXPORT NVSDK_NGX_Result NVSDK_NGX_D3D12_AllocateParameters(NVSDK_NGX_Parameter**
 }
 EXPORT NVSDK_NGX_Result NVSDK_NGX_D3D12_GetCapabilityParameters(NVSDK_NGX_Parameter** out) {
   NVSDK_NGX_D3D12_AllocateParameters(out);
-  set<unsigned>(reinterpret_cast<Parameters*>(*out), NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax, getenv("EYES_NGX_MOST") ? unsigned(setting("EYES_NGX_MOST")) : 3u);
+  set<unsigned>(reinterpret_cast<Parameters*>(*out), NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax, getenv("EYES_NGX_MOST") ? unsigned(setting("EYES_NGX_MOST")) : 5u);
   return NVSDK_NGX_Result_Success;
 }
 EXPORT BOOL standin_told(int eye, void* out) {
@@ -145,7 +149,8 @@ EXPORT NVSDK_NGX_Result NVSDK_NGX_D3D12_CreateFeature(L* list, NVSDK_NGX_Feature
   const bool generator = id == NVSDK_NGX_Feature_FrameGeneration;
   f->width = value<unsigned>(params, generator ? NVSDK_NGX_Parameter_Width : NVSDK_NGX_Parameter_OutWidth), f->height = value<unsigned>(params, generator ? NVSDK_NGX_Parameter_Height : NVSDK_NGX_Parameter_OutHeight);
   if (generator) {
-    f->generator = ++g_generators;
+    f->generator = ++g_generators, f->made_for = value<unsigned>(params, NVSDK_NGX_DLSSG_Parameter_MultiFrameCount);
+    if (f->made_for > (getenv("EYES_NGX_MOST") ? unsigned(setting("EYES_NGX_MOST")) : 5u)) return delete f, NVSDK_NGX_Result_FAIL_InvalidParameter;
     printf("generator %d made: %ux%u, motion %ux%u, format %u, %u between\n", f->generator, f->width, f->height, value<unsigned>(params, NVSDK_NGX_DLSSG_Parameter_InternalWidth),
            value<unsigned>(params, NVSDK_NGX_DLSSG_Parameter_InternalHeight), value<unsigned>(params, NVSDK_NGX_DLSSG_Parameter_BackbufferFormat), value<unsigned>(params, NVSDK_NGX_DLSSG_Parameter_MultiFrameCount));
     fflush(stdout);

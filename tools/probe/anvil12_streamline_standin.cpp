@@ -21,6 +21,14 @@ const void* number(size_t n) { return reinterpret_cast<const void*>(n); }
 char g_options[120];
 unsigned g_reflex_limit;
 int set_reflex(const void* options) { return memcpy(&g_reflex_limit, static_cast<const char*>(options) + 36, 4), 104; }
+// As Reflex waits: until the limit has passed since the last time.
+int reflex_sleep(const void*) {
+  static LARGE_INTEGER last, hz;
+  if (!hz.QuadPart) QueryPerformanceFrequency(&hz);
+  const long long until = last.QuadPart + g_reflex_limit * hz.QuadPart / 1000000;
+  while (QueryPerformanceCounter(&last), last.QuadPart < until) Sleep(1);
+  return 105;
+}
 int set_options(const sl::Viewport*, const void* options) { return memcpy(g_options, options, sizeof(g_options)), 103; }
 }  // namespace
 extern "C" {
@@ -38,6 +46,7 @@ __declspec(dllexport) int slEvaluateFeature(uint32_t feature, const sl::Token* f
 }
 __declspec(dllexport) int slGetFeatureFunction(uint32_t feature, const char* name, void** out) {
   if (feature == 3 && !strcmp(name, "slReflexSetOptions")) return *out = reinterpret_cast<void*>(set_reflex), 0;
+  if (feature == 3 && !strcmp(name, "slReflexSleep")) return *out = reinterpret_cast<void*>(reflex_sleep), 0;
   const bool known = feature == 1000 && !strcmp(name, "slDLSSGSetOptions");
   if (known) *out = reinterpret_cast<void*>(set_options);
   return known ? 0 : 7;

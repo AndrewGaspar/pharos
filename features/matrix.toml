@@ -336,7 +336,7 @@ syndicate = { state = "lab", evidence = 'PORTS.md "Automatic with a 234 Hz targe
 unity = { state = "lab", evidence = 'FRAME_GENERATION.md "steady 78.0 afterwards"; r163' }
 mirage = { state = "lab", evidence = 'FANOUS.md "every multiplier reached 240 pictures a second"; r38', note = "2×, 3×, 4× and Automatic at 240 pictures a second in 2D. NVIDIA's library allows up to 4× in Mirage. The place of the generated pictures was measured in a stand-in program only, apart from one check at 3×." }
 shadows = { state = "missing", evidence = 'SHADOWS.md "There is no multiplier for frame generation"', note = "Players report 4× through a driver override.", effort = 3 }
-blackflag = { state = "lab", evidence = 'STEREO_PLAN.md "For both eyes: has run in the game"; r26, r27', note = "In 3D the mod's page offers 2× to 4×; All three have run in the game (r27). The game's own menu offers 2× to 6× for 2D, fixed counts only (menus only, r1).", todo = "Add an automatic frame generation multiplier for 3D", value = 3, effort = 3 }
+blackflag = { state = "lab", evidence = 'STEREO_PLAN.md "For both eyes: has run in the game"; r26, r27', note = "In 3D the mod's page offers 2× to 6× and Automatic, up to what the card reports. 2×, 3× and 4× have run in the game (r26, r27); 5×, 6× and Automatic only in the software test. The game's own menu offers 2× to 6× for 2D, fixed counts only (menus only, r1).", todo = "Run 5×, 6× and the automatic multiplier in Resynced in 3D, at 165 Hz", value = 4, effort = 1 }
 
 [[feature]]
 id = "fg-cap"

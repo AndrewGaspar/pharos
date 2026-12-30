@@ -376,6 +376,8 @@ struct Wish {
   bool automatic;       // the game leaves the multiplier to NVIDIA's
 };
 Wish wish();          // what the game's menu asks for
+bool sleep_known();   // the game waits for Reflex through us, in the last second
+int64_t slept();      // microseconds that it did so since the last call
 }  // namespace framegen
 // The finished picture without the HUD, for frame generation: anvil12_eyes_hud.cpp
 namespace hud {
@@ -415,6 +417,8 @@ namespace generate {
 struct Wish {
   bool on{};              // [fg] enabled
   unsigned multiplier{};  // 0: the game's menu decides
+  bool automatic{};       // instead: as many as it takes to reach `hz`, between the next two
+  unsigned low{}, high{};
   unsigned hz{};          // pictures a second to stay under; 0: the display's own
   bool hudless{};         // the generator gets the picture without the HUD, which is put over its pictures afterwards
   bool nearer{};          // each generated picture gets the HUD of the drawn one that is nearer in time, not always the newer one's
@@ -424,6 +428,7 @@ void want(const Wish& wish);
 HRESULT chain_made(IUnknown* queue, IDXGISwapChain** out, const std::function<HRESULT(IUnknown*)>& make);
 void camera(const float* block);  // the main view's constants, as the game wrote them
 bool caught(ID3D12CommandQueue* queue, const std::shared_ptr<hud::Clean>& clean);  // its lists were submitted; true: a frame has it, and holds it as long as it is used
+void begins(ID3D12CommandQueue* queue);  // before the game's lists are submitted there: marks a frame's first ones, for the time that the card needs
 void sent(ID3D12CommandQueue* queue, bool both);  // the lists of guides() were submitted there, just now: what the camera is now belongs to them. Not both: the left eye's alone
 // After both eyes' DLSS, on their lists: copies of motion and depth, moved to the side by as much as the pictures (`by` of `width` pixels).
 void guides(ID3D12GraphicsCommandList* left, ID3D12GraphicsCommandList* right, const NVSDK_NGX_Parameter* params, int flags, int by, UINT width, bool reset);

@@ -1,0 +1,6 @@
+#!/bin/bash
+# The automatic multiplier for generated frames in 3D against made-up games: how fast it finds its number, and that it stays there. No game, no card, a second.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd); out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
+g++ -std=c++20 -O1 -Wall -Wextra -Wno-missing-field-initializers -I"$root/src" "$root/tools/probe/anvil12_auto_test.cpp" -o "$out/auto-test"
+"$out/auto-test"

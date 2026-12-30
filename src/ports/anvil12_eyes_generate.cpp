@@ -16,6 +16,7 @@
 #include "core/kept.h"
 #include "core/log.h"
 #include "dlss/ngx.h"
+#include "ports/anvil12_eyes_auto.h"
 #include "ports/anvil12_eyes_gpu.h"
 
 namespace anvil12::eyes::generate {
@@ -25,8 +26,9 @@ using L = ID3D12GraphicsCommandList;
 using Q = ID3D12CommandQueue;
 
 std::atomic<bool> g_on{};
-std::atomic<unsigned> g_multiplier{}, g_hz{}, g_limit{};
-std::atomic<bool> g_hudless{}, g_nearer{};
+std::atomic<unsigned> g_multiplier{}, g_low{2}, g_high{2}, g_hz{}, g_limit{};
+std::atomic<bool> g_automatic{}, g_hudless{}, g_nearer{};
+std::atomic<Q*> g_begins{};  // the queue whose next list begins a frame that is to be timed
 std::mutex g_status_lock;
 std::string g_status = "off";
 
@@ -84,6 +86,7 @@ struct Turn {  // of the views that one frame's two lists use. They aren't writt
   bool twice{};
   unsigned frame{};
   DWORD thread{};
+  Q* queue{};
   View view;
 };
 constexpr UINT turns = 8, views = 8, most_sets = 6;
@@ -231,7 +234,8 @@ struct Overlay {
 struct Shape {
   UINT width{}, height{};  // of one eye
   DXGI_FORMAT format{};
-  UINT guide_width{}, guide_height{}, more{};
+  UINT guide_width{}, guide_height{};
+  UINT more{};  // the most pictures between two that it is made for. Fewer can be asked for in each frame, and the history goes on
   bool operator==(const Shape&) const = default;
 };
 struct Session {
@@ -246,7 +250,7 @@ struct Session {
     UINT64 value{};
     void let_go() { guides.reset(), clean[0].reset(), clean[1].reset(); }
   };
-  std::array<Slot, 8> slots;
+  std::array<Slot, 3 * Presenter::most + 1> slots;  // one for each generated pair: three frames at the most pictures
   size_t slot{};
   ComPtr<ID3D12Fence> fence;
   UINT64 value{};
@@ -264,6 +268,12 @@ struct Session {
   NVSDK_NGX_Parameter* params[2]{};
   Shape shape;
   unsigned limit{};  // pictures between two, as NVIDIA's library says
+  bool exact{};      // it wants to be made for just the number that it is asked for
+  unsigned shows{1};  // pictures for each of the game's, with the drawn one: the last frame's
+  Automatic automatic;
+  int64_t waited{};  // microseconds that the game was held since its last present, by the display and by us
+  int slot_of_marks{-1};
+  bool timed{};      // the last frame's: its marks on the card tell how long the game's work took
   const char* failed{};
   // What the history hangs on.
   bool continued{}, swapped{}, broken{};
@@ -443,7 +453,7 @@ struct Session {
     }
     for (auto& t : g_converter.all)
       if (finished(t)) t.guides.reset(), t.clean.reset();
-    for (auto& s : slots)  // at 2x eight of them are eight frames
+    for (auto& s : slots)  // at 2x they are sixteen frames
       if (passed(fence.Get(), s.value)) s.let_go();
   }
 
@@ -478,6 +488,7 @@ struct Session {
   // Null: this frame's pictures are on their way to the present thread. Else why not, for the player; "": only for now.
   const char* generate(UINT sync, UINT flags, unsigned multiplier) {
     Turn t;
+    timed = false;
     bool several{};
     const bool guided = take(t, several);
     const auto pair = output::drawn();
@@ -494,8 +505,13 @@ struct Session {
     const auto d = picture->GetDesc();
     if (d.Format != DXGI_FORMAT_R8G8B8A8_UNORM && d.Format != DXGI_FORMAT_B8G8R8A8_UNORM && d.Format != DXGI_FORMAT_R10G10B10A2_UNORM) return "off: not with this kind of HDR";
     const unsigned more = std::min(multiplier - 1, most());
-    if (!prepare({UINT(d.Width) / 2, d.Height, d.Format, t.guides->width, t.guides->height, more})) return failed ? failed : "";
+    Shape wanted{UINT(d.Width) / 2, d.Height, d.Format, t.guides->width, t.guides->height, exact ? more : g_automatic ? std::clamp(g_high - 1u, more, most()) : more};
+    // It is made anew for more pictures, not for fewer: that would cost the history.
+    if (auto larger = wanted; !exact && (larger.more = std::max(shape.more, wanted.more), larger == shape)) wanted = shape;
+    if (!prepare(wanted)) return failed ? failed : "";
+    const int64_t joining = now_us();
     if (!presenter->join(1)) return "";  // the display doesn't keep up
+    waited += now_us() - joining;
     bool reset = !continued || several || t.reset || t.moves != moves || pair.swapped != swapped || t.by != shift;
     // With one way the generator's history has the HUD, with the other it hasn't: it begins anew, and that frame shows the drawn picture alone. A pass
     // that is missing now and then, as in a cutscene, must not do that again and again.
@@ -529,8 +545,8 @@ struct Session {
     };
     hold();
     Presenter::Job job;
-    job.stamp = presenter->stamp_slot();
-    presenter->stamp(list, job.stamp, 0);
+    job.stamp = slot_of_marks;
+    presenter->stamp(list, job.stamp, Presenter::begun);
     constexpr auto rest = D3D12_RESOURCE_STATE_PRESENT, from = D3D12_RESOURCE_STATE_COPY_SOURCE, to = D3D12_RESOURCE_STATE_COPY_DEST;
     change(list, {picture}, rest, from), change(list, {set.drawn[0].Get(), set.drawn[1].Get()}, Presenter::drawn_rest, to);
     for (UINT half = 0; half < 2; ++half) {
@@ -561,8 +577,15 @@ struct Session {
         ID3D12Resource* drawn[2] = {sets[older ? s ^ 1 : s].drawn[half_of(0)].Get(), sets[older ? s ^ 1 : s].drawn[half_of(1)].Get()};
         cover(list, older ? *clean_before : *t.clean, drawn, made);
       }
-      if (!k) presenter->stamp(list, job.stamp, 1);
+      if (!k) presenter->stamp(list, job.stamp, Presenter::first);
+      if (k + 1 == more) presenter->stamp(list, job.stamp, Presenter::all);
       job.ready[k] = submit();  // a list that was begun has to be sent, also after a failure: it holds the copies
+      if (NVSDK_NGX_FAILED(result) && more < shape.more) {  // measured in Origins with 310.9.16: it takes any smaller number. Another library may not
+        exact = broken = true;
+        ACO_LOG("eyes: frame %u: NVIDIA's generator was made for %u pictures between two and doesn't make %u (%s): from now on it is made anew for each number", g_frame.load(), shape.more, more,
+                aco::ngx::result_str(result));
+        break;
+      }
       if (NVSDK_NGX_FAILED(result)) {
         fail("off: DLSS Frame Generation has stopped", aco::ngx::result_str(result));
         break;
@@ -580,7 +603,11 @@ struct Session {
     job.fence = fence.Get(), job.real_ready = value;
     job.sync = sync, job.flags = flags, job.set = s, job.frame = ++frames, job.continued = continued;
     job.count = reset ? 0 : done, job.multiplier = done + 1;  // after a reset the first ones only begin the history
+    if (const double hz = rate(); hz > 0) job.least = int64_t(1e6 * (done + 1) / hz);
     continued = !failed && done == more;
+    shows = more + 1;
+    // The next list on this queue is the game's next frame: only if it has a single queue for its pictures, and presents from the thread that fills it.
+    timed = t.thread == GetCurrentThreadId() && t.queue == queue.Get();
     clean_before = hudless ? t.clean : nullptr;
     presenter->enqueue(job);
     if (frames <= 2 || reset)
@@ -613,26 +640,40 @@ struct Session {
     const double hz = rate();
     if (hz <= 0) return void(g_limit = 0);
     const double frame = 1e6 * multiplier / hz;
-    g_limit = unsigned(std::ceil(frame * 1.005));  // a little longer than the wait below, so that Reflex's is the one that counts
+    // A little longer than the wait below, so that Reflex's is the one that counts. The automatic choice has to know how long it waits: else we do it.
+    g_limit = g_automatic && !framegen::sleep_known() ? 0 : unsigned(std::ceil(frame * 1.005));
     const int64_t now = now_us(), next = released + int64_t(frame);
-    if (released && next > now && next - now < 200000) wait_until(next), presenter->held(now_us() - now);
+    if (released && next > now && next - now < 250000) wait_until(next), presenter->held(now_us() - now), waited += now_us() - now;
     released = now_us();
   }
   void tell_status(const char* reason, unsigned shown) {
     if (reason && !*reason) return;  // only for now
-    const std::string text = reason ? reason : "on, " + std::to_string(shown) + "x";
+    const std::string text = reason ? reason : "on, " + std::to_string(shown) + "x" + (g_automatic ? " (automatic)" : "");
     if (text != why) why = text, why_for = 0;
     if (++why_for != (reason ? 30u : 1u)) return;  // no line for each short pause
     if (text != said) ACO_LOG("eyes: frame %u: frame generation in 3D: %s", g_frame.load(), text.c_str()), said = text;
     std::lock_guard guard(g_status_lock);
     g_status = text;
   }
+  unsigned choose() {  // pictures for each of the game's, from the automatic choice
+    automatic.configure(g_low, limit ? std::min(g_high.load(), limit + 1) : g_high.load());
+    const unsigned before = automatic.count();
+    const double hz = rate();
+    if (automatic.frame({now_us(), double(std::exchange(waited, 0)), double(framegen::slept()), presenter->busy()}, hz))
+      ACO_LOG("eyes: frame %u: %ux instead of %ux: %.1f frames a second were drawn, %.1f are possible, for %.1f pictures", g_frame.load(), automatic.count(), before, automatic.reached(), automatic.possible(), hz);
+    return automatic.count();
+  }
   HRESULT present(UINT sync, UINT flags) {
     const auto game = framegen::wish();
-    const unsigned asked = g_multiplier ? g_multiplier.load() : game.on ? game.multiplier : 0, multiplier = asked ? std::clamp(asked, 2u, Presenter::most + 1) : 0;
+    g_begins = nullptr;
+    slot_of_marks = presenter->stamp_slot();
+    const bool self = g_automatic;
+    const unsigned asked = self ? choose() : g_multiplier ? g_multiplier.load() : game.on ? game.multiplier : 0, multiplier = asked ? std::clamp(asked, 2u, Presenter::most + 1) : 0;
     static unsigned said_multiplier;
-    if (std::exchange(said_multiplier, multiplier) != multiplier && multiplier)
-      ACO_LOG("eyes: %ux is asked for, by %s%s", multiplier, g_multiplier ? "the settings" : "the game's menu", !g_multiplier && game.automatic ? ". It leaves that to NVIDIA's; here it stays as it is" : "");
+    if (const unsigned now = self ? ~0u : multiplier; std::exchange(said_multiplier, now) != now && now) {
+      if (self) ACO_LOG("eyes: %u to %ux are asked for, as many as the display's rate needs", g_low.load(), g_high.load());
+      else ACO_LOG("eyes: %ux is asked for, by %s%s", multiplier, g_multiplier ? "the settings" : "the game's menu", !g_multiplier && game.automatic ? ". It leaves that to NVIDIA's; here it stays as it is" : "");
+    }
     static bool was_on;
     if (const bool on = g_on; std::exchange(was_on, on) != on && on) failed = nullptr;  // off and on again: another try
     const char* reason = generate(sync, flags, multiplier);
@@ -640,14 +681,15 @@ struct Session {
     sent_turns();
     HRESULT result;
     if (reason) {
-      continued = false, g_limit = 0, released = 0;
+      continued = false, g_limit = 0, released = 0, automatic.pause();
       result = presenter->present_now(sync, flags);
     } else {
       result = presenter->status();
     }
     presenter->advance();
-    if (!reason) hold(shape.more + 1);
-    tell_status(reason ? reason : failed ? failed : begun >= 60 ? "off: the frames' motion can't be matched" : nullptr, shape.more + 1);
+    if (!reason) hold(shows);
+    tell_status(reason ? reason : failed ? failed : begun >= 60 ? "off: the frames' motion can't be matched" : nullptr, shows);
+    if (self && timed) g_begins = queue.Get();
     return result;
   }
 };
@@ -677,7 +719,7 @@ ULONG WINAPI release(IUnknown* chain) {
         std::lock_guard guard(g_session_lock);
         g_session.reset();
       }
-      g_limit = 0;
+      g_limit = 0, g_begins = nullptr;
       const bool given_back = s->give_back();
       s->presenter.reset();
       if (!given_back) new auto(std::move(s));  // the card is still at work with it
@@ -690,6 +732,7 @@ ULONG WINAPI release(IUnknown* chain) {
 void want(const Wish& wish) {
   const bool on = wish.on;
   if (g_set.generate && g_on != on) ACO_LOG("eyes: frame generation in 3D is switched %s", on ? "on" : "off");
+  g_low = std::clamp(wish.low, 2u, Presenter::most + 1), g_high = std::clamp(wish.high, g_low.load(), Presenter::most + 1), g_automatic = wish.automatic;
   g_on = on, g_multiplier = wish.multiplier, g_hz = std::min(wish.hz, 1000u), g_hudless = on && wish.hudless, g_nearer = wish.nearer;
   if (!g_hudless) hud::want(false);
 }
@@ -743,6 +786,11 @@ void camera(const float* block) {
   g_view = v, g_viewed = true;
 }
 
+void begins(Q* queue) {
+  if (g_begins.load(std::memory_order_relaxed) != queue || !g_begins.compare_exchange_strong(queue, nullptr)) return;
+  std::lock_guard guard(g_session_lock);  // the presenter goes only after the session has been taken from there
+  if (g_session && g_session->queue.Get() == queue) g_session->presenter->frame_begins(queue);
+}
 void sent(Q* queue, bool both) {
   std::scoped_lock guard(g_guides_lock, g_camera_lock);
   for (auto& t : g_converter.all)
@@ -754,7 +802,7 @@ void sent(Q* queue, bool both) {
         continue;
       }
       static unsigned last;
-      t.viewed = g_viewed, t.view = g_view, t.frame = g_frame, t.thread = GetCurrentThreadId(), t.ready = true;
+      t.viewed = g_viewed, t.view = g_view, t.frame = g_frame, t.thread = GetCurrentThreadId(), t.queue = queue, t.ready = true;
       if (std::exchange(last, t.frame) == t.frame) g_twice = std::min(g_twice + 2, 100u);
       else if (g_twice) --g_twice;
     }
@@ -887,8 +935,10 @@ UINT64 needed() {
   const auto s = g_set.generate && g_on ? session(nullptr) : nullptr;
   DXGI_SWAP_CHAIN_DESC d{};
   if (!s || FAILED(s->chain->GetDesc(&d))) return 0;
-  // Two sets of up to four pictures, four of motion and depth of both eyes (at most: they have the size that the game draws), with the HUD apart two more pictures, and about four without it, each with the picture that it was taken from; and NVIDIA's own part: its guide (Streamline 2.11.1) gives 725 MB at 3840x2160, 272 at 1920x1080.
-  return UINT64(d.BufferDesc.Width) * d.BufferDesc.Height * (2 * 4 * 4 + 4 * 2 * 8 + 130 + (g_hudless ? 2 * 4 + 4 * 8 : 0));
+  const auto game = framegen::wish();
+  const UINT more = std::clamp(g_automatic ? g_high.load() : g_multiplier ? g_multiplier.load() : game.on ? game.multiplier : 2u, 2u, (s->limit ? s->limit : Presenter::most) + 1) - 1;
+  // Two sets of drawn and generated pictures, of these as many as may be asked for; four of motion and depth of both eyes (at most: they have the size that the game draws), with the HUD apart two more pictures, and about four without it, each with the picture that it was taken from; and NVIDIA's own part: its guide (Streamline 2.11.1) gives 725 MB at 3840x2160, 272 at 1920x1080.
+  return UINT64(d.BufferDesc.Width) * d.BufferDesc.Height * (2 * (more + 1) * 4 + 4 * 2 * 8 + 130 + (g_hudless ? 2 * 4 + 4 * 8 : 0));
 }
 bool settled() {
   const auto s = session(nullptr);

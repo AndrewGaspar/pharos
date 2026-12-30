@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks the shared base for a second eye (docs/STEREO_PLAN.md, milestones 1 to 3) without a game: headless, under Wine
 # with Proton's vkd3d and DXVK. Every test has runs that must fail, made by switching one part of the base off.
-#   [EYES_BY=lab] GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames|hud|mod] [build dir]        PROTON=<Proton folder>  WINE=<wine>
+#   [EYES_BY=lab] GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames|number|hud|mod] [build dir]        PROTON=<Proton folder>  WINE=<wine>
 # software is the default and has to pass first; a card then gets the runs that must succeed, and the kernel's log is read after
 # each of them (tools/lab/gpu-guard). A run that doesn't finish ends the test, and its folder stays.
 set -euo pipefail
@@ -14,7 +14,7 @@ if [[ -z ${EYES_TEST_INNER:-} ]]; then
   exit 0
 fi
 source "$(dirname "$0")/gpu-guard"; gpu_choose
-what=all; case ${1:-} in picture|load|frames|hud|mod) what=$1; shift;; esac
+what=all; case ${1:-} in picture|load|frames|number|hud|mod) what=$1; shift;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
 dxc=$root/third_party/dxc-1.10.2611
 [[ -x $dxc/bin/dxc ]] || { echo "FAILED: no DirectX shader compiler: run scripts/fetch-dxc"; exit 1; }
@@ -133,6 +133,52 @@ generated() {  # for frames() and hud()
   readout() { sed -n 's/.*frame generation in 3D: \(.*[^\r]\)\r*$/\1/p' "$work/$1/"{anvil12-eyes,sternlight}.log 2>/dev/null | paste -sd'|'; }
   on='stereo=1 after=40 distance=0.1 dlss=1 show=sbs hz=1000 generate=1'
 }
+# How many pictures are shown for each drawn one: changed on the way, and chosen by the mod. `number` runs these alone. tools/lab/auto-test has the rule itself.
+number_of_pictures() {
+  local on n; generated; export EYES_PACE=80
+  anew() { sed -n 's/^generator \([0-9]*\) made.*/\1/p' "$work/$1/output.txt" | tail -1; }  # how many generators were made, for both eyes
+  begun() { grep -c 'the history begins' "$work/$1/anvil12-eyes.log"; }
+  # From the settings, live. More than it was made for: it is made anew, once, and one drawn picture stands alone. Fewer, and up again: nothing of that.
+  EYES_SCRIPT='70:multiplier=6 104:multiplier=3 136:multiplier=5 168:multiplier=2 200:multiplier=4' run number-switched "$on multiplier=4" picture 240 0 eye
+  shown number-switched && shown number-switched --until 68 --multiplier 4 && shown number-switched --from 100 --until 103 --multiplier 6 && shown number-switched --from 122 --until 135 --multiplier 3 &&
+    shown number-switched --from 154 --until 167 --multiplier 5 && shown number-switched --from 186 --until 199 --multiplier 2 && shown number-switched --from 218 --multiplier 4 && shown number-switched --from 100 --between 2 6 --changes 4 4 &&
+    [[ $(anew number-switched) == 4 && $(begun number-switched) == 2 ]] || bad "the number of pictures changed on the way: $(anew number-switched) generators, the history began $(begun number-switched) times"
+  # The card makes no more than four between two: 6x becomes 5x.
+  EYES_NGX_MOST=4 run number-limited "$on multiplier=6" picture 120 0 eye
+  shown number-limited --multiplier 5 && [[ $(readout number-limited) == 'on, 5x' ]] || bad "more pictures are asked for than the card makes: $(readout number-limited)"
+  # A library that wants to be made for just the number: it is made anew for each, and generation goes on.
+  EYES_NGX_EXACT=1 EYES_SCRIPT='100:multiplier=2' run number-exact "$on multiplier=4" picture 170 0 eye
+  shown number-exact --short 1 && shown number-exact --short 1 --from 125 --multiplier 2 && said number-exact 'made anew for each number' && [[ $(readout number-exact) == 'on, 4x|on, 2x' ]] || bad "a generator that takes no smaller number ends generation: $(readout number-exact)"
+  # Chosen by the mod, for 100 pictures a second. The game has much to do, then little, then much: up to 5x or 6x at once, down one by one, and up. No history is lost on the way.
+  # First Reflex waits and tells how long, then we do, because the game doesn't wait for Reflex through us.
+  for n in 2 1; do
+    EYES_PACE=0 EYES_REFLEX=$n EYES_WORK='0:60 160:0 560:60' run number-auto-$n "${on/hz=1000/hz=100} multiplier=auto" picture 680 0 eye
+    shown number-auto-$n --cap 100 && shown number-auto-$n --from 46 --between 2 6 --changes 3 9 --ends 5 6 && shown number-auto-$n --from 150 --until 160 --between 5 6 && shown number-auto-$n --from 520 --until 560 --between 2 4 && [[ $(anew number-auto-$n) == 2 && $(begun number-auto-$n) == 1 ]] ||
+      bad "the number that the mod chooses is wrong, or changes cost the history: $(readout number-auto-$n)"
+    grep -aoE '[0-9]x instead of .*' "$work/number-auto-$n/anvil12-eyes.log" | sed 's/^/    /'
+  done
+  said number-auto-2 'the game waits for Reflex through us' && said number-auto-2 "Reflex gives each of the game's frames at least" && ! said number-auto-1 "Reflex gives each of the game's frames at least" || bad "Reflex waits though nobody could tell for how long, or doesn't"
+  # Its limits, live.
+  EYES_PACE=0 EYES_WORK='0:60' EYES_SCRIPT='200:count_max=3' run number-auto-limits "${on/hz=1000/hz=100} multiplier=auto count_min=3 count_max=4" picture 280 0 eye
+  shown number-auto-limits --from 46 --until 198 --between 3 4 --changes 1 1 && shown number-auto-limits --from 220 --multiplier 3 || bad "the limits of the automatic choice don't hold"
+  # Between a number and the mod's choice; 3D off and on; another size for DLSS; other buffers of the swapchain.
+  EYES_WORK='0:60' EYES_PACE=0 EYES_SCRIPT='100:multiplier=2 140:multiplier=auto 260:multiplier=6 300:multiplier=auto' run number-auto-own "${on/hz=1000/hz=100} multiplier=auto" picture 340 0 eye
+  shown number-auto-own && shown number-auto-own --from 118 --until 139 --multiplier 2 && shown number-auto-own --from 46 --between 2 6 && shown number-auto-own --from 278 --until 299 --multiplier 6 && [[ $(anew number-auto-own) == 2 ]] || bad "to and fro between a number and the mod's own choice"
+  EYES_WORK='0:60' EYES_PACE=0 EYES_SCRIPT='120:stereo=0 160:stereo=1' run number-auto-3d "${on/hz=1000/hz=100} multiplier=auto" picture 320 0 eye
+  shown number-auto-3d --missing 1 && shown number-auto-3d --from 142 --until 158 --multiplier 1 && shown number-auto-3d --from 240 --between 2 6 --ends 5 6 && said number-auto-3d 'all copies given back' || bad "3D off and on while the mod chooses"
+  for n in SMALLER RESIZE; do
+    export EYES_$n=120
+    EYES_WORK='0:60' EYES_PACE=0 run number-auto-${n,,} "${on/hz=1000/hz=100} multiplier=auto" picture 240 0 eye
+    shown number-auto-${n,,} && shown number-auto-${n,,} --from 146 --between 4 6 --ends 5 6 || bad "a new size while the mod chooses (EYES_$n)"
+    unset EYES_$n
+  done
+  grep -q 'motion 576x328' "$work/number-auto-smaller/output.txt" || bad "DLSS had no new size: that run shows nothing"
+  if [[ $GPU == software ]]; then
+    EYES_SMALLER=90 EYES_SCRIPT='60:multiplier=6 75:multiplier=2 80:multiplier=auto' gpu_validated run number-validated "$on multiplier=4" picture 110 0 eye || bad "the validated run with changing numbers"
+    states number-validated
+  fi
+  unset EYES_SHOWN EYES_DLSS EYES_PACE EYES_APART
+}
 # [fg] hudless=1: the generator gets the picture without the HUD, which is put over its pictures afterwards. `hud` runs these alone.
 hud() {
   local on n kept=("${rules[@]}"); generated
@@ -192,13 +238,21 @@ frames() {
     cameras "frames-${n}x" 200 || bad "the generator is told of a wrong camera at ${n}x"
   done
   [[ $(grep -c '^generator .* made: 320x360, motion 640x360, format 28, 3 between' "$work/frames-4x/output.txt") == 2 ]] || bad "not one generator for each eye, of its size"
+  # 5x and 6x. The software driver gets more time for a frame, because it makes ten pictures in it and looks at six.
+  for n in 5 6; do
+    EYES_PACE=80 run "frames-${n}x" "$on multiplier=$n" picture 160 0 eye
+    shown "frames-${n}x" --multiplier $n --gaps .25 && cameras "frames-${n}x" 200 && ! said "frames-${n}x" 'frames behind' && [[ $(left "frames-${n}x") == "$(left frames-none)" ]] || bad "at ${n}x the pictures are wrong, uneven or change the eyes"
+  done
+  [[ $(grep -c '^generator .* 5 between' "$work/frames-6x/output.txt") == 2 ]] || bad "at 6x there isn't one generator for each eye, for five pictures"
   # The camera stands: a generated picture is the drawn one, on each side. With a screen 2 m away motion and depth have to move by 11 pixels, as the picture does.
   EYES_FREEZE=1 EYES_SCREEN=2 EYES_CHECK=11 run frames-still "$on multiplier=4 convergence=2" picture 120 0 eye
-  shown frames-still --multiplier 4 --marked 600 && cameras frames-still 100 || bad "motion, depth or camera don't belong to the picture that is moved for the screen's distance"
+  shown frames-still --multiplier 4 || bad "with a standing camera at 4x a picture is missing or in the wrong place"
+  shown frames-still --marked 600 && cameras frames-still 100 || bad "motion, depth or camera don't belong to the picture that is moved for the screen's distance"
   EYES_FREEZE=1 run frames-frozen "$on multiplier=3" picture 140 0 eye  # DLSS's history comes to rest first
   shown frames-frozen --multiplier 3 --from 90 --still || bad "a generated picture isn't its eye's, or not on its eye's side"
   STEREO=$(printf '[stereo]\r\nmode=sbs\r\nseparation=50\r\nconvergence=2\r\nswap=1\r\n') EYES_FREEZE=1 EYES_SCREEN=2 EYES_CHECK=11 run frames-swapped "after=40 dlss=1 hz=1000 generate=1 multiplier=2" picture 120 0 eye
-  shown frames-swapped --multiplier 2 --marked 600 && cameras frames-swapped 100 || bad "with the eyes on the other sides a generator gets the wrong half"
+  shown frames-swapped --multiplier 2 || bad "with the eyes on the other sides a picture is missing or in the wrong place"
+  shown frames-swapped --marked 600 && cameras frames-swapped 100 || bad "with the eyes on the other sides a generator gets the wrong half"
   # The game's own menu decides, and the game's own call to Reflex carries the time that a frame has to take. Its generator gets no work.
   EYES_MENU='20:2 90:4 130:0' EYES_REFLEX=1 run frames-menu "$on" picture 160 0 eye
   { shown frames-menu --multiplier 2 --until 90 && shown frames-menu --multiplier 4 --from 92 --until 130 && shown frames-menu --multiplier 1 --from 131; } || bad "the game's menu doesn't decide how many pictures are generated"
@@ -207,8 +261,10 @@ frames() {
   shown frames-capped --multiplier 2 --cap 30 --gaps .25 || bad "the game isn't held back to what the display can show"
   grep -q 'Reflex, frame [0-9]*: at least 67000 us' "$work/frames-capped/output.txt" && grep -q 'Reflex, frame 0: at least 1000 us' "$work/frames-capped/output.txt" || bad "Reflex isn't told how long a frame has to take: $(grep '^Reflex' "$work/frames-capped/output.txt" | tr -d '\r' | paste -sd' ')"
   # As fast as it goes: nothing gets out of order, and no drawn picture is left out.
-  EYES_PACE=0 run frames-fast "$on multiplier=4" picture 400 0 eye
-  shown frames-fast || bad "in haste the pictures come in the wrong order"
+  for n in 4 6; do
+    EYES_PACE=0 run frames-fast-$n "$on multiplier=$n" picture 400 0 eye
+    shown frames-fast-$n || bad "in haste the pictures come in the wrong order at ${n}x"
+  done
   # Changes on the way. The first drawn picture after each is shown without generated ones: there is no history yet.
   EYES_RESIZE=80 run frames-resized "$on multiplier=4" picture 160 0 eye
   shown frames-resized --multiplier 4 --from 104 && grep -q 'made: 288x360' "$work/frames-resized/output.txt" && [[ $(left frames-resized) == "$(left frames-none)" ]] || bad "another size of the swapchain disturbs the generated frames"
@@ -230,7 +286,7 @@ frames() {
   shown frames-fails --multiplier 1 && [[ $(left frames-fails) == "$(left frames-none)" && $(readout frames-fails) == *"now|off: DLSS Frame Generation didn't start" ]] && ! said frames-fails '3D goes off' || bad "a generator that can't be made takes 3D with it, or nobody hears of it: $(readout frames-fails)"
   EYES_NGX_STOPS=101 EYES_SCRIPT='100:generate=0 130:generate=1' run frames-stops "$on multiplier=4" picture 200 0 eye
   shown frames-stops --short 1 --multiplier 4 --from 150 && [[ $(readout frames-stops) == *'now|on, 4x|off: DLSS Frame Generation has stopped|off|on, 4x' ]] && ! said frames-stops '3D goes off' || bad "a generator that fails on the way isn't left out and tried again: $(readout frames-stops)"
-  EYES_NGX_MOST=1 run frames-most "$on multiplier=4" picture 120 0 eye
+  EYES_NGX_MOST=1 run frames-most "$on multiplier=6" picture 120 0 eye
   shown frames-most --multiplier 2 || bad "more pictures are asked for than NVIDIA's library makes"
   # Together with one simulation of splashes for both eyes: the eyes are the same with and without generated frames, also after 3D was off.
   export EYES_PARTICLES=1
@@ -245,6 +301,7 @@ frames() {
   unset EYES_PARTICLES; rules=("$main" "$eye")
   # The program ends while pictures are still to be shown, without giving back the swapchain. In all runs before it was given back first.
   EYES_QUIT=2 run frames-quit "$on multiplier=4" picture 90 0 eye
+  EYES_QUIT=2 EYES_WORK='0:60' EYES_PACE=0 run frames-quit-auto "${on/hz=1000/hz=100} multiplier=auto" picture 160 0 eye
   # The game starts with its own generator on: Streamline's is between the game and the window, brings the finished picture on its own queue, and presents
   # from the game's thread or from another. Ours lies under it, takes the number of pictures from the game's menu, and its own queues aren't repeated.
   for n in 1 2; do
@@ -465,8 +522,8 @@ P
 if [[ $what == mod ]]; then  # what these are compared with
   export EYES_DLSS=10; run dlss-plain none picture 200 0 eye; run dlss-beside none picture 200 0.1 eye; run dlss-beside-long none picture 260 0.1 eye
 fi
-if [[ $what == frames || $what == hud || $what == mod ]]; then
-  $what; [[ $fail == 0 ]] || exit 1
+if [[ $what == frames || $what == number || $what == hud || $what == mod ]]; then
+  if [[ $what == number ]]; then number_of_pictures; else $what; fi; [[ $fail == 0 ]] || exit 1
   [[ -z $invalid ]] && echo PASSED || echo "NOT JUDGED, repeat when the processor is up to speed:$invalid"
   exit 0
 fi
@@ -815,6 +872,7 @@ if [[ $what != load ]]; then
   took=$(sed -n 's/^the longest present took \([0-9]*\) ms.*/\1/p' "$work/generator-tied/output.txt"); echo "  generator-tied: the longest present took $took ms"
   [[ $took -lt 1000 && $(grep -c '3D is off, all copies given back' "$work/generator-tied/anvil12-eyes.log") == 1 ]] || slowed generator-tied || bad "a running frame generator and the end of 3D hold each other up"
   frames
+  number_of_pictures
   hud
   # One view that begins inside another: with and without the GPU's copies.
   EYES_OVERLAP=1 run overlap-beside none picture 200 0.1 eye
