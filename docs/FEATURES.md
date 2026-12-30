@@ -70,7 +70,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Evenly spaced generated frames | lab | lab | lab | lab | lab | lab | ? | ? |
 | FSR frame generation | lab | lab | lab | lab | built | on paper | on paper | on paper |
 | Frame generation in HDR | lab | lab | no | lab | lab | ? | ? | ? |
-| Frame generation in 3D | **yes** ! | no | no | lab | lab | built | no | lab |
+| Frame generation in 3D | **yes** ! | no | no | lab | lab | built | no | lab ! |
 
 - **DLSS Frame Generation:** Generated frames between the rendered ones. Options: `fg.enabled`, `fg.mode`, `fg.backend`, `fg.hudless`.
 - **2× to 6× and an automatic multiplier:** More generated frames per rendered one, fixed or following the display's refresh rate. Options: `fg.count`, `fg.count_min`, `fg.count_max`, `fg.target_hz`.
@@ -108,7 +108,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Stereo 3D | **yes** ! | **yes** | lab ! | lab | lab | built | no | built |
+| Stereo 3D | **yes** ! | **yes** | lab ! | lab | lab | built | no | lab |
 | Full or half width, and 3D streams | **yes** | built | built | lab | lab | built | no | no |
 | 3D with FSR | lab | built | built | built | built | no | no | no |
 | Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | no |
@@ -859,21 +859,22 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Black Flag Resynced (Sternlight)
 
-3 lab, 2 built, 2 game, 12 on paper, 34 no, 2 n/a, 13 ?.
+4 lab, 1 built, 2 game, 12 on paper, 34 no, 2 n/a, 13 ?.
 
 **Missing:** DLSS 5 neural rendering; DLSS model choice; HDR in 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Camera distance; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
 
-**Built, not checked:** Stereo 3D; Skip intro videos.
+**Built, not checked:** Skip intro videos.
 
 **Unknown:** Quality modes and render scale during play; Clean moving people and vehicles; Sharp textures at low render scales; Fire and smoke at full detail; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; HDR in a Quiver stream; First-person bow aims with one eye; Cinematics without black bars; Any resolution and refresh rate; Learn More pages drawn for the phone; Faster title screen.
 
 **On paper, not seen working:** FSR 3.1 upscaling; Sharpening with FSR; FSR frame generation; NVIDIA Reflex; Frame-rate cap; HDR on the monitor; Highlights, paper white and HUD brightness; The picture fills any screen; HUD in the middle 16:9; Field of view; Longer draw distance; Works without an NVIDIA card.
 
-**Seen only in the lab:** DLSS Frame Generation; 2× to 6× and an automatic multiplier; Frame generation in 3D.
+**Seen only in the lab:** DLSS Frame Generation; 2× to 6× and an automatic multiplier; Frame generation in 3D; Stereo 3D.
 
 **Known problems:**
 
 - **DLSS Frame Generation:** The unmodified game can crash when DLSS generation is switched off from 6x: two of four tries (r1, r7)
+- **Frame generation in 3D:** At 3x one picture showed small smudges beside the rigging while turning, in both eyes. Not known whether a generated picture causes them.
 
 <details><summary>Notes and evidence</summary>
 
@@ -891,19 +892,19 @@ table in every game, with about the same experience. This page is written by `sc
 | Sharp textures at low render scales | ? |  |  |
 | Fire and smoke at full detail | ? |  |  |
 | DLSS Frame Generation | lab | The mod's own works in 3D only, off by default. In 2D the game has its own, to 6x in its menu (r1); whether that generates frames under Proton isn't confirmed. | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26 |
-| 2× to 6× and an automatic multiplier | lab | In 3D the mod's page offers 2× to 4×; 3× hasn't run in the game yet. The game's own menu offers 2× to 6× for 2D, fixed counts only (menus only, r1). | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26 |
+| 2× to 6× and an automatic multiplier | lab | In 3D the mod's page offers 2× to 4×; All three have run in the game (r27). The game's own menu offers 2× to 6× for 2D, fixed counts only (menus only, r1). | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26, r27 |
 | Automatic frame-rate cap with frame generation | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Rate-matched pacing with frame generation \| unknown" |
 | Evenly spaced generated frames | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Rate-matched pacing with frame generation \| unknown" |
 | FSR frame generation | on paper | Both are in its menu (r1), not applied. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "FSR / XeSS Frame Generation \| ships" |
 | Frame generation in HDR | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Frame generation with HDR \| unknown" |
-| Frame generation in 3D | lab | Seen in the lab at 3840x2160, DLSS Quality, on an RTX 5090: 76 pictures a second at 2x and 125 to 151 at 4x, for both eyes, nothing about a card in the kernel's log. 3x and a start with the game's own generation off are tested in software only. Off by default; the page has the switch and 2x to 4x. While turning at 2x thin edges have a fringe and the compass shows its marks twice: the HUD goes through the generator with the picture, unless [fg] hudless=1 keeps it apart (off, tested in software only). Dynamic resolution interrupts it at each change of size. | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26 |
+| Frame generation in 3D | lab | On the ship at 3840x2160 half side by side, DLSS Quality: 108 pictures a second at 3x and 129 at 4x while the camera turned, from 36 and 32 drawn, at even steps in both eyes. It went on when DLSS changed from Performance to Quality. Shipped with Sternlight 0.1.0-dev.7 to rayblaster on 2026-12-29; not yet seen on a real 3D display. The game's own DLSS generator can stay off in its menu, and is held off if it is on (r26). Off by default. The HUD goes through the generator with the picture. | [STEREO_PLAN.md](STEREO_PLAN.md) "What r27 showed: generated frames for both eyes, with the package"; r26, r27 |
 | NVIDIA Reflex | on paper | NVIDIA's library loads; the video menu shows no choice for it (r1). | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`slReflexSetOptions`" |
 | Frame-rate cap | on paper |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Frame rate cap \| ships" |
 | HDR on the monitor | on paper | Players reported the switch turning itself back off on SteamOS in July. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "HDR \| ships; under Proton unknown" |
 | Highlights, paper white and HUD brightness | on paper | Names only; which sliders it shows is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`HDRExposure` are names in the executable" |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | built | Packaged as Sternlight 0.1.0-dev.6, off by default, installed nowhere; as a package started once in the lab (dev.5, r24), where the right eye stood still, cured in dev.6 and not yet run in the game. Its lab build draws both eyes at 0.065 m, each with its own DLSS, in photo mode and in the running game (live, RTX 5090, 2026-12-29): 62 pairs a second at 1080p, and at 3840x2160 half side by side 56 with DLSS Performance and 51 with Quality. The jagged edges are gone; rain and debris have depth. In the running game some white splashes are in one eye only: the cause is very probably found, and a cure is built, off by default and not run in the game ([eyes] share=splashes). Menus, three loads and Quit to Desktop work in 3D (r23), but for a moment of the loading screen Edward is half dark in the right eye. Not tested in 3D: map, cutscenes, the monitor itself, a long run. Refusing ray tracing and keeping the game's frame generation off are tested with stand-ins only. | [STEREO_PLAN.md](STEREO_PLAN.md) "What r20 to r22 showed", "What r23 showed", "What r24 showed"; r16, r19 to r24 |
+| Stereo 3D | lab | Shipped as Sternlight 0.1.0-dev.7 to rayblaster on 2026-12-29, off by default. The same package ran clean in the lab (r27); not yet run on a real 3D display or from Steam. The lab build draws both eyes at 0.065 m, each with its own DLSS, in photo mode and in the running game (live, RTX 5090, 2026-12-29): 62 pairs a second at 1080p, and at 3840x2160 half side by side 56 with DLSS Performance and 51 with Quality. The jagged edges are gone; rain and debris have depth. In the running game some white splashes are in one eye only: the cause is very probably found, and a cure is built, off by default and not run in the game ([eyes] share=splashes). Menus, three loads and Quit to Desktop work in 3D (r23), but for a moment of the loading screen Edward is half dark in the right eye. Not tested in 3D: map, cutscenes, the monitor itself, a long run. Refusing ray tracing and keeping the game's frame generation off are tested with stand-ins only. | [STEREO_PLAN.md](STEREO_PLAN.md) "What r20 to r22 showed", "What r23 showed", "What r24 showed"; r16, r19 to r27 |
 | Full or half width, and 3D streams | no |  |  |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no |  |  |
@@ -993,8 +994,8 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find out: Longer draw distance | Mirage | 4 | 1 | 7 | nobody |  |
 | Find out: Quality modes and render scale during play | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
 | Find out: Sharp textures at low render scales | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
-| Next start in Resynced: hudless=1 against 0 while turning, 3x, and the game's own generation off in the menu | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Shadows, Black Flag Resynced | 5 | 4 | 6 | nobody | a mod that loads in the game |
+| Frame generation in 3D in Resynced over the cutscene and the benchmark, with another window taking the focus, and the smudges beside the rigging against 2D | Black Flag Resynced | 4 | 2 | 6 | nobody |  |
 | Add: Settings in the Quiver panel | Mirage | 4 | 2 | 6 | nobody |  |
 | Add: Settings in the Quiver panel | Shadows, Black Flag Resynced | 4 | 2 | 6 | nobody | a mod that loads in the game |
 | Measure the generated pictures of both eyes in Mirage (the check works in 2D only) | Mirage | 4 | 2 | 6 | nobody |  |

@@ -554,7 +554,7 @@ It runs what the person would get: `sternlight-0.1.0-dev.5`, which is dev.4 with
 | 7 | Quit to Desktop with 3D on; the fixture, the ini and lab.toml back | the process ends by itself; the autosave's checksum is the fixture's | still there after 60 s: stop |
 
 **The steps are written** as commands of the lab script (r23 is start A, r24 start B) and were rehearsed on 2026-12-28 against a stand-in for the game: menus, loads, a new game, restored saves. The stand-in knows only what earlier runs showed; its Load page, map and benchmark are guesses. Each step refuses until somebody has looked at the picture before it, and a small program compares the two eyes of each pair: equal, all shifted alike, depth, right half black, right eye old. **New Game in start B** is allowed in the lab's clone on three conditions, which the script checks: the network setting is `quiver-only` right before the launch; the clone holds the fixture `opening-ship` before and again afterwards; the person's own saves have the same checksums before and after. No launch while a screen of the person's machine is awake. **Not covered:** 3840x2160, `show=sbs`, HDR, ray tracing, films later in the story, cutscenes by day, shops. **Afterwards:** which of (a), (b), (c) above is needed.
-The order, with at most five starts a day: r20, r21, r22 (3840x2160, the size the person will play at), start A, P10; on the next day start B and the start for new fixtures. Where to find other places than the ship: [LAB_SAVES.md](LAB_SAVES.md), "Resynced".
+The order (at first with at most five starts a day; since 29 December 2026 there is no daily number, but the setup stays the same and a first refusal ends all starts): r20, r21, r22 (3840x2160, the size the person will play at), start A, P10; on the next day start B and the start for new fixtures. Where to find other places than the ship: [LAB_SAVES.md](LAB_SAVES.md), "Resynced".
 
 #### The starts of 30 December 2026 (planned, none run)
 
@@ -731,6 +731,27 @@ The goal of the next builds: Black Flag Resynced in 3D on the person's Odyssey 3
 - **Menus in 3D from the start, a cutscene, the benchmark.**
 
 The load run before it (dev.5 on the RTX 5090, without the game) ended without a fault or an Xid; submission +0.98 and +0.93 ms.
+
+### What r27 showed: generated frames for both eyes, with the package
+
+*Live and measured, 29 December 2026, 17:26 to 17:40, RTX 5090, 0.1.0-dev.7 with exactly the settings of its preset "Odyssey 3D" plus our frame generation; 3840x2160 half side by side, DLSS Quality, ray tracing off, the game's own Frame Generation off.* One clean end, no Xid, no refusal. The game quit by itself in 1 s with 4x on.
+
+![4x while the camera turns: the left eye's picture and the right eye's, each squeezed to half its width](img/sternlight-4x-both-eyes-r27.jpg)
+
+| Ship in the rain, world running | Pictures a second | Drawn | Apart | Longest gap |
+|---|---|---|---|---|
+| 2x, camera still | 77.7 | 38.8 | 12.87 ms, sd 1.39 | 30.1 ms |
+| 3x, camera turning | 108.4 | 36.1 | 9.23 ms, sd 1.27 | 26.6 ms |
+| 4x, camera turning | 128.7 | 32.2 | 7.77 ms, sd 1.03 | 22.6 ms |
+
+Each row is one stretch of 5 s. With 3x and 4x none came late or was left out; the card's load over a minute with 4x and 3x was 86 % on average, at 313 W. The first generated pair takes 1.8 ms on the card.
+
+- **It comes on with the game's own menu at Off,** as the preset has it: 2x in the main menu, right after the launch.
+- **Fewer frames are drawn the more are generated.** 32 a second at 4x is little for the controls: how it feels is not measured.
+- **DLSS changed its mode twice** (Quality to Performance, and back with 2x running). The right eye's DLSS was made anew at each size, and generation went on at the second change (it was off at the first). Both eyes are equally sharp in the pause menu at either mode (one pair each). Performance is 1344x756 to 2688x1512 here, as in r22.
+- **3D off and on six times** without a pause, generation off: the right eye's DLSS was made six times, no fault. 3D also came back by itself after the way out to the Animus.
+- **Edges while turning:** the pictures are whole in both eyes. At 3x small smudges and doubled edges stand beside the rigging and the mast, in both eyes (seen in one picture, enlarged and brightened). Whether that picture was a drawn or a generated one, and whether 2D has the same, isn't known.
+- **Not run:** another window taking the focus, the shipwreck's cutscene and the benchmark, a mode change to Performance while generating, the picture without the HUD, a real 3D display, ntsync.
 
 ### The jagged edges: wrong motion vectors for fixed things
 
@@ -984,7 +1005,7 @@ The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, 
 **For both eyes: has run in the game's lab, off by default** (29 December 2026; `anvil12_eyes_generate.cpp`, `anvil12_eyes_present.cpp`). `[fg] enabled=1` in the settings file at the start of the game brings it in; for the lab build `[eyes] generate=1`. Without that nothing of it runs, and the swapchain stays as it was. On Quiver's page: Frame Generation (from the next start) and its multiplier (live).
 
 - **In the game** (*live,* r26, build 479e23c0, RTX 5090, 3840x2160 with DLSS Quality): NVIDIA's generator works for both eyes at 2x and 4x. 41.5 pairs a second without it; then 65 to 77 pictures a second at 2x and 125 to 151 at 4x (*measured,* the mod's log). At 4x, once steady, they came 6.6 ms apart with a standard deviation of 0.4. Nothing about the card in the kernel's log.
-  *Seen in its pictures:* while turning at 2x hair, ropes and rain have a fringe of single dark and bright pixels, and the compass shows its marks twice in both eyes; at 4x, standing, one thin rope had a kink. That the generator causes this is likely, not proven. Not run: 3x, `hudless=1`, a start with the game's own generation off in its menu.
+  *Seen in its pictures:* while turning at 2x hair, ropes and rain have a fringe of single dark and bright pixels, and the compass shows its marks twice in both eyes; at 4x, standing, one thin rope had a kink. That the generator causes this is likely, not proven. 3x and a start with the game's own generation off in its menu ran in r27 ("What r27 showed"). Not run: `hudless=1`.
 - **Dynamic resolution** (*static*): each change of the size that DLSS draws at makes the generators anew, after waiting for the card. One change of the quality level is fine; many in a row would interrupt generation again and again. Leave it off.
 
 - **What happens.** Our own Direct3D queue owns the swapchain, and the game draws into buffers of ours. Both eyes are packed into them as before. Then each half goes to its eye's DLSS-G feature, with a history for each, and a thread of ours shows the generated pairs and the drawn one at even steps. A pair is shown whole or not at all.
@@ -1060,7 +1081,7 @@ The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, 
 | F3 | present thread under the game's swapchain (**done in software,** with DXVK's; none of Streamline's around it) | even spacing, resize, off and on, exit |
 | F4 | the game, 2x, then 3x and 4x | as in Mirage's r31, plus the pause menu, map, loading and quitting |
 
-F4 comes next, and needs the game's own generator to be seen held off first (F0).
+F0 and most of F4 are done (*live,* r26 and r27). Left of F4: the map, and the cutscenes and benchmark with generation on.
 
 ### What comes over from our other ports
 
