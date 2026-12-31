@@ -917,7 +917,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | no |  |  |
 | Each eye drawn at the width the display shows | no |  |  |
 | 3D with FSR | no |  |  |
-| Markers and crosshair at their target's depth | built | The world map only: its icons, the ring and the box beside it lie on the land (stereo.markers, not in any package). Right once the map has been moved or zoomed (live, r43: icons, ring, names and land all 38 of 3840 pixels between the eyes), wrong on the map as it opens (live, r40 and r43: icons at the screen), because its camera isn't recognised there. Markers in the world and icons over people's heads still stand at the screen. | [STEREO_PLAN.md](STEREO_PLAN.md) "Design: the land's icons go through a moved viewport" |
+| Markers and crosshair at their target's depth | built | The world map only: its icons, the ring and the box beside it lie on the land (stereo.markers, on by default since dev.15) as soon as the map is moved (live, r43: icons, ring, names and land all 38 of 3840 pixels between the eyes), but until then they stay at the screen (live, r40 and r43), because the map's camera isn't recognised while it looks straight down. Zooming not seen yet. Markers in the world and icons over people's heads still stand at the screen. | [STEREO_PLAN.md](STEREO_PLAN.md) "Design: the land's icons go through a moved viewport" |
 | Enemy labels stay together, and HUD text stays flat | no |  |  |
 | Mouse cursor at depth | no |  |  |
 | First-person bow aims with one eye | ? |  |  |
