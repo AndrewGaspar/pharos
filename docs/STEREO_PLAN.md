@@ -1444,6 +1444,8 @@ buffers, and one that gives each copy its own memory about 7.2 GB before those. 
 
 ## Sharing work between the eyes
 
+*The next steps, as a playbook: [BLACK_FLAG_PERFORMANCE_PLAN.md](BLACK_FLAG_PERFORMANCE_PLAN.md).*
+
 *Design, 29 December 2026. Nothing of it is built. Evidence: r20, r22 and r23 (live), captured frames without ray tracing, shader listings.*
 
 **The resolution hardly matters, so most of the cost is work that doesn't depend on it, done twice** (measured, RTX 5090, photo mode, the ship):

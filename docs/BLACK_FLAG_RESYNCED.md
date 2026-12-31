@@ -1,5 +1,7 @@
 # Assassin's Creed Black Flag Resynced: survey
 
+What costs frames in 3D, and the plan to find out: [BLACK_FLAG_PERFORMANCE_PLAN.md](BLACK_FLAG_PERFORMANCE_PLAN.md).
+
 Ubisoft product 66088, Steam app 3751950, `ACBlackFlag.exe`, Anvil, Direct3D 12. This is a survey for a
 port in progress, **Sternlight**, packaged but installed nowhere (STEREO_PLAN.md, "The mod Sternlight"). **The game runs in the lab, into the world, and accepts our logging `d3d12.dll`** (runs r1 to r11).
 
