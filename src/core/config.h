@@ -51,13 +51,15 @@ struct OpenxrConfig {
   bool operator==(const OpenxrConfig&) const = default;
 };
 #ifdef PHAROS_NEURAL
-struct NeuralConfig {  // [neural]: DLSS 5, an experiment for the lab (neural/pass.h); the values: neural/neural.h
+struct NeuralConfig {  // [neural]: DLSS 5, only in the test version (neural/pass.h); the values: neural/neural.h
   bool enabled = false;
-  int preset = 2, style = 0;
-  float intensity = 1.0f, tone = 0.3f, structure = 0.7f, skin = 0.5f;
+  int preset = 1, style = 1;
+  float intensity = 1.0f, tone = 1.0f, structure = 1.0f, skin = 0.5f;
+  std::string toggle_key = "F7";  // F1..F24 or none
   bool auto_mask = true;
   int feed = 0;  // neural::Feed: bytes | code | light
   bool history = true, depth = true;
+  bool video = false;  // films from files too: pass.h, neural_on_present
   bool operator==(const NeuralConfig&) const = default;
 };
 #endif

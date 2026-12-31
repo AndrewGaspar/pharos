@@ -49,20 +49,20 @@ while ((SECONDS < deadline)); do
         px=$(awk -v c="$cx" -v s="$s" -v W="$W" 'BEGIN { printf "%.4f", c + 2 * s / W }')
         py=$(awk -v c="$cy" -v s="$s" -v H="$H" 'BEGIN { printf "%.4f", c - 329 * s / H }')
         echo "dt: main menu ($score) -> Play -> first profile (continue story)"
-        q click "$name" "$px" "$py" --expect-change >/dev/null
-        q wait "$name" frame --stable --timeout 30 >/dev/null || true
+        q click "$name" "$px" "$py" >/dev/null
+        sleep 2.5
         fx=$(awk -v c="$cx" -v s="$s" -v W="$W" 'BEGIN { printf "%.4f", c + 28 * s / W }')
-        fy=$(awk -v c="$cy" -v s="$s" -v H="$H" 'BEGIN { printf "%.4f", c - 192 * s / H }')
-        q click "$name" "$fx" "$fy" --expect-change >/dev/null
+        fy=$(awk -v c="$cy" -v s="$s" -v H="$H" 'BEGIN { printf "%.4f", c - 192 * s / H }'); fy=$(awk -v y="$fy" -v n="${STORY_ROW:-1}" 'BEGIN { printf "%.4f", y + (n - 1) * .0875 }')
+        q click "$name" "$fx" "$fy" >/dev/null
       else
         echo "dt: main menu ($score) -> Discovery Tour"
-        q click "$name" "$cx" "$cy" --expect-change >/dev/null
+        q click "$name" "$cx" "$cy" >/dev/null
       fi
       selected=1;;
     *) ;;
   esac
   # Poll the next screen once the game has shown a stable frame (menus animate in).
-  q wait "$name" frame --stable --timeout 20 >/dev/null 2>&1 || true
+  sleep 1.5
 done
 [[ $(mod_state) == in-world ]] || { cp "$tmp/s.png" "$here/build/dt-timeout.png" 2>/dev/null || true; echo "dt: timed out (last frame: build/dt-timeout.png)" >&2; exit 1; }
 # Let streaming settle: the frame stops changing much (NPCs keep moving, hence the loose bound).

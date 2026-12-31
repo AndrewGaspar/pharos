@@ -73,6 +73,9 @@
 #include "core/frame_metrics.h"
 #include "cloth/cloth.h"
 #include "dlss/upscaler.h"
+#ifdef PHAROS_NEURAL
+#include "neural/pass.h"
+#endif
 #include "trace/trace.h"
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
@@ -270,6 +273,9 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
     rig_water_visibility_on_present();
     npc_on_present();
     npc_units_on_present();
+#ifdef PHAROS_NEURAL
+    neural_on_present(self);
+#endif
     framedump_on_present(self);
     ui_dump_on_present(self);
     peek_on_present();

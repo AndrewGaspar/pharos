@@ -1,0 +1,67 @@
+
+# ---------------------------------------------------------------- DLSS 5: appended by scripts/package-dlss5, only in the test version
+
+[[page]]
+id = "dlss5"
+title = "DLSS 5 (test)"
+options = ["neural.enabled", "neural.toggle_key", "neural.style", "neural.intensity", "neural.structure", "neural.tone"]
+
+[option."neural.enabled"]
+type = "bool"
+label = "DLSS 5"
+help = "NVIDIA's DLSS 5 reworks light and materials in the finished picture, in Stereo 3D once for each eye. It needs DLSS upscaling and an RTX card; F7 switches it for comparison."
+apply = "live"
+
+[option."neural.toggle_key"]
+type = "key"
+format = "vk-name"
+allowed = "F1-F24"
+none = "none"
+label = "DLSS 5 key"
+help = "Turns DLSS 5 on and off while you play, to compare. F7 is free in the game and in Pharos."
+apply = "live"
+
+[option."neural.style"]
+type = "enum"
+label = "Model"
+help = "NVIDIA's three looks. They cost the same."
+values = [
+  { value = "0", label = "A" },
+  { value = "1", label = "B" },
+  { value = "2", label = "C" },
+]
+apply = "live"
+
+[option."neural.intensity"]
+type = "float"
+label = "Intensity"
+help = "How strongly the result replaces the game's picture."
+min = 0.0
+max = 2.0
+step = 0.1
+precision = 1
+apply = "live"
+
+[option."neural.structure"]
+type = "float"
+label = "Structure"
+help = "How much DLSS 5 changes detail and surfaces."
+min = 0.0
+max = 2.0
+step = 0.1
+precision = 1
+apply = "live"
+
+[option."neural.tone"]
+type = "float"
+label = "Tone"
+help = "How much DLSS 5 changes brightness and colour. Above 1, colours can shift."
+min = 0.0
+max = 2.0
+step = 0.1
+precision = 1
+apply = "live"
+
+[action."neural.toggle"]
+label = "Toggle DLSS 5"
+hotkey_option = "neural.toggle_key"

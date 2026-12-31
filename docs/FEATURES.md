@@ -258,7 +258,7 @@ table in every game, with about the same experience. This page is written by `sc
 | DLSS Super Resolution and DLAA | **yes** |  | [ENGINE_NOTES.md](ENGINE_NOTES.md) "Pharos with the user's settings: DLSS preset M"; [README.md](../README.md) "Pharos results" |
 | Quality modes and render scale during play | lab |  | [ENGINE_NOTES.md](ENGINE_NOTES.md) "Render scale (PixelDensity) while the game runs" |
 | FSR 3.1 upscaling | **yes** |  | [FSR.md](FSR.md) "that Origins' world map is clean while panning and zooming"; r94 |
-| DLSS 5 neural rendering | no | Runs in the lab only, with the library from NVIDIA's RTX Remix, which is never shipped. Measured 2026-12-30 on an RTX 5090 at 2560x1440: 155 to 126 fps flat, 88 to 59 in 3D, works with frame generation; paler and flatter, no new detail seen, on faces too (full network, 4K, 7.2 ms). It goes over Direct3D 12, as Direct3D 11 is refused. | [DLSS5.md](DLSS5.md) "In the game" |
+| DLSS 5 neural rendering | no | Only in a separate test version (scripts/package-dlss5), with the library from NVIDIA's RTX Remix, which is never shipped. Measured 2026-12-30 on an RTX 5090 at 2560x1440: 155 to 126 fps flat, 88 to 59 in 3D, works with frame generation; at 4K with the full network 101 to 67 flat, 74 to 45 in 3D, steady in motion; paler and flatter, no new detail seen, on faces too (full network, 4K, 7.2 ms). It goes over Direct3D 12, as Direct3D 11 is refused. | [DLSS5.md](DLSS5.md) "In the game" |
 | Sharpening with FSR | lab |  | [FSR.md](FSR.md) "FSR's RCAS pass" |
 | DLSS model choice | lab |  | [README.md](../README.md) "DLSS, preset M (DLSS 4.5)" |
 | Clean moving people and vehicles | lab | The game's own motion vectors. | [README.md](../README.md) "decodes the engine's packed" |
@@ -1177,7 +1177,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Head-tracked window | Odyssey | 3 | 4 | 2 | nobody | the real-display check in Origins |
 | Add: Head-tracked window | Syndicate, Unity | 3 | 4 | 2 | nobody | the real-display check in Origins |
 | Add: OpenXR headsets | Syndicate, Unity | 3 | 4 | 2 | nobody | the real-headset check in Origins |
-| if the look is wanted: night, and the strengths at 1 (DLSS5.md) in motion | Origins | 3 | 4 | 2 | a decision |  |
+| the person's verdict on the test version; night | Origins | 3 | 4 | 2 | a decision |  |
 | Find the game's own words for the phone menus' English labels | Odyssey | 2 | 2 | 2 | nobody |  |
 | Add: Bigger crowds | Syndicate | 3 | 5 | 1 | nobody |  |
 | Add: Bigger crowds | Valhalla | 3 | 5 | 1 | nobody |  |

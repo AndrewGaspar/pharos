@@ -175,7 +175,7 @@ value = 3
 effort = 4
 who = "decision"
 blocked = "the look: whether it is worth 3 ms a picture"
-origins = { state = "missing", evidence = 'DLSS5.md "In the game"', note = "Runs in the lab only, with the library from NVIDIA's RTX Remix, which is never shipped. Measured 2026-12-30 on an RTX 5090 at 2560x1440: 155 to 126 fps flat, 88 to 59 in 3D, works with frame generation; paler and flatter, no new detail seen, on faces too (full network, 4K, 7.2 ms). It goes over Direct3D 12, as Direct3D 11 is refused.", todo = "if the look is wanted: night, and the strengths at 1 (DLSS5.md) in motion", blocked = "", doing = "" }
+origins = { state = "missing", evidence = 'DLSS5.md "In the game"', note = "Only in a separate test version (scripts/package-dlss5), with the library from NVIDIA's RTX Remix, which is never shipped. Measured 2026-12-30 on an RTX 5090 at 2560x1440: 155 to 126 fps flat, 88 to 59 in 3D, works with frame generation; at 4K with the full network 101 to 67 flat, 74 to 45 in 3D, steady in motion; paler and flatter, no new detail seen, on faces too (full network, 4K, 7.2 ms). It goes over Direct3D 12, as Direct3D 11 is refused.", todo = "the person's verdict on the test version; night", blocked = "", doing = "" }
 odyssey = { state = "missing", with = "origins" }
 valhalla = { state = "missing", with = "origins" }
 syndicate = { state = "missing", with = "origins" }
