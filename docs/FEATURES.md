@@ -1177,7 +1177,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Head-tracked window | Odyssey | 3 | 4 | 2 | nobody | the real-display check in Origins |
 | Add: Head-tracked window | Syndicate, Unity | 3 | 4 | 2 | nobody | the real-display check in Origins |
 | Add: OpenXR headsets | Syndicate, Unity | 3 | 4 | 2 | nobody | the real-headset check in Origins |
-| if the look is wanted: night, the three models | Origins | 3 | 4 | 2 | a decision |  |
+| if the look is wanted: night, and the strengths at 1 (DLSS5.md) in motion | Origins | 3 | 4 | 2 | a decision |  |
 | Find the game's own words for the phone menus' English labels | Odyssey | 2 | 2 | 2 | nobody |  |
 | Add: Bigger crowds | Syndicate | 3 | 5 | 1 | nobody |  |
 | Add: Bigger crowds | Valhalla | 3 | 5 | 1 | nobody |  |

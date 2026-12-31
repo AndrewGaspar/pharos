@@ -263,7 +263,7 @@ minutes in two starts; no refusal, no fault in the kernel's log). The network go
 - **Over time**: no drift over the six stills, and single pixels waver as much as without it (5.3 of 255). Three consecutive pictures of a turning
   camera show no trail (by eye). The turns with and without it had different views, so this doesn't compare them.
 - The HUD's marker stays sharp, because the HUD is drawn after it.
-- Not looked at: night, water, the other styles and settings.
+- Not looked at: night, water.
 
 **Faces, with the full network** (measured 2026-12-30, `preset=1`, 3840x2160, DLSS Quality, flat, a story cutscene by day in a tavern, two people; six pairs, each
 the network's input and output of the same frame): DLSS 5 takes 7.1 to 7.2 ms at this size. In six crops around faces (three frames, 0.7 to 0.9 thousand pixels
@@ -271,9 +271,26 @@ wide) the contrast is 3 to 9 % lower and the saturation 1 to 8 % lower; the brig
 more, so it shows no gain. By eye the change is small: skin is less red and a little more even in its light, hair is slightly lifted in the dark, eyes and features
 stay the same. The light network wasn't tried on the same frames.
 
+**The three models and the strengths** (measured 2026-12-30, full network, 3840x2160, flat, photo mode, close-ups of two faces, twelve passes each). Photo mode keeps
+the picture still while the game goes on drawing, with real depth and motion. For each variant DLSS 5 was switched off and on, so its history began afresh, and
+ran about 130 frames. The pictures going in differed by at most 0.3 of 255 from the first; model A repeated at the end came within 0.35 of itself. The log gives the values that
+reached the network.
+
+| | Mean change of the picture, 0 to 255, face 1 / 2 | By eye |
+| --- | --- | --- |
+| Model A, defaults (intensity 1, structure 0.7, tone 0.3) | 3.2 / 3.1 | less red, a little cooler |
+| Model B, defaults | 2.7 / 2.7 | keeps the game's colours, slightly firmer shadows |
+| Model C, defaults | 2.7 / 2.7 | between the two |
+| B, all three at 1 | 6.6 / 6.4 | a clear change that still suits the scene |
+| A, B, C, all three at 2 | 11.9, 8.5, 9.8 / 10.2, 8.4, 8.6 | A turns skin grey-blue and takes the warm light out of the picture; B keeps it warm and shows skin, eye and braids best; C is brightest, with colour patches on the hood |
+| A, B, structure 2 and tone 0 | 4.2, 4.1 / 4.0, 3.3 | skin and cloth a little crisper, light and colour stay |
+| B, automatic mask off; B, skin strength 2 | 2.9, 3.0 / 2.8, 2.9 | hardly different from B |
+
+The strengths matter far more than the model. All models take the same time, 7.2 to 7.4 ms. NVIDIA doesn't document a range for the strengths; other projects name 0 to 2, and 2 does change more than 1.
+
 ## Next steps
 
 1. Pictures for the person who owns this project, who decides whether the look is worth 3 ms.
-2. If so: night, the three models, and what `tone` and `structure` do in the game.
+2. If so: night, the strengths at 1 in motion, and the light network with them.
 3. A public release with DLSS 5 in it would need NVIDIA's SDK or its consent, or a user who brings the library; that is a
    separate decision.
