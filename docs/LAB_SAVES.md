@@ -38,7 +38,8 @@ Made by the game in our labs or imported from our earlier ones. F = framework, R
 |---|---|---|---|---|
 | Origins | `story-alexandria-port` | F, R | dense harbour market | yes (ENGINE_NOTES) |
 | Origins | `story-siwa` | F, R | village, temple avenue | yes (ENGINE_NOTES) |
-| Origins | `story-cyrene`, `story-krokodilopolis` | F, R | city streets (from the names) | not checked here |
+| Origins | `story-cyrene` | F, R | city street towards the hippodrome; two quest givers ("!") on the compass, one about 179 m straight ahead, near -5600 3744 (worked out from the picture) | saved in the game (picture) |
+| Origins | `story-krokodilopolis` | F, R | street at a building site | saved in the game (picture) |
 | Origins | `story-memphis-temple`, `story-faiyum-dionysias` | F, R | temples (from the names) | not checked here |
 | Odyssey | `odyssey-atlantis-bow` | F | rocky coast, open sea, islands far off, level 52 loadout | **no**: on rayblaster (aegis-entry r1, r2, 2026-12-28) the main menu had no Continue; use the shortcut below |
 | Odyssey | `odyssey-fort-nisaia` | F | the gate of the fort "Port of Nisaia", soldiers of level 48 and a captain close by, level 52 | loaded with Continue on aegis-entry r6, r7 and r8 (rayblaster, 2026-12-28 and 29), in the world 2 min 25 s after the launch; saved on r5 the same day (also on the laptop). A minute of fighting without blocking is death; Space reloads |

@@ -128,6 +128,31 @@ int main() {
   check("steady: a human distance", std::fabs(xr::apart(s.left, s.right) - .074f) < 1e-6f);
   s = wide.step(together, nullptr, nominal, 1);
   check("steady: eyes that meet while easing", std::fabs(s.right.x - .137f) < 1e-6f && std::fabs(s.left.x - .063f) < 1e-6f);
+  // "I sit here", at 90 pictures a second: (where the viewer sat on 30 December, swaying by 1 cm).
+  {
+    using Seat = xr::SeatFinder;
+    auto look = [](Seat& f, double from, double to, auto tracked, double* when) {
+      for (double t = from; t < to; t += 1 / 90.) {
+        const float x = .16f + .01f * float(std::sin(t * 6.283 * 2));
+        const Seat::Result r = f.step({{x - .032f, .045f, .75f}, {x + .032f, .055f, .79f}, tracked(t)}, t);
+        if (r != Seat::nothing) return *when = t, r;
+      }
+      return Seat::nothing;
+    };
+    double when = 0;
+    Seat f;
+    check("seat: nothing unasked", look(f, 0, 2, [](double) { return true; }, &when) == Seat::nothing);
+    f.ask();
+    check("seat: found in half a second", look(f, 2, 9, [](double) { return true; }, &when) == Seat::found && when < 2.55);
+    check("seat: the mean place", std::fabs(f.seat().x - .16f) < .002f && std::fabs(f.seat().y - .05f) < 1e-5f && std::fabs(f.seat().z - .77f) < 1e-5f);
+    check("seat: once", look(f, 9, 12, [](double) { return true; }, &when) == Seat::nothing);
+    f.ask();
+    check("seat: lost in between, it starts again", look(f, 20, 30, [](double t) { return t < 20.3 || t > 21; }, &when) == Seat::found && when > 21.8);
+    f.ask();
+    check("seat: gives up", look(f, 40, 60, [](double t) { return std::fmod(t, .8) < .7; }, &when) == Seat::gave_up && when > 44.9 && when < 45.1);
+    f.ask();
+    check("seat: nobody there", look(f, 70, 80, [](double) { return false; }, &when) == Seat::gave_up);
+  }
   printf("%s (%d samples while written, largest step in 10 ms %.1f mm)\n", failed ? "FAILED" : "ok", good, step * 1000);
   return failed;
 }

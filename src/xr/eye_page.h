@@ -99,6 +99,39 @@ class EyeHold {
   double heard_ = 0, since_ = 0;
 };
 
+// "I sit here": the middle of the eyes over half a second in which the viewer is seen all the time, and not while the
+// picture still eases over to them.
+class SeatFinder {
+ public:
+  static constexpr double kLook = .5, kGiveUp = 5;  // seconds
+  static constexpr int kLeast = 10;                 // pictures
+  enum Result { nothing, found, gave_up };
+
+  void ask() { asked_ = true, begun_ = -1; }
+  void cancel() { asked_ = false; }
+  // Every picture, asked or not.
+  Result step(const head::Eyes& eyes, double now) {
+    if (!eyes.tracking) seen_ = now, n_ = 0;
+    if (!asked_) return nothing;
+    if (begun_ < 0) begun_ = now, n_ = 0;
+    if (eyes.tracking && now - seen_ >= EyeHold::kEase) {
+      if (!n_) from_ = now, sum_ = {};
+      sum_ = {sum_.x + (eyes.left.x + eyes.right.x) / 2, sum_.y + (eyes.left.y + eyes.right.y) / 2, sum_.z + (eyes.left.z + eyes.right.z) / 2};
+      ++n_;
+      if (now - from_ >= kLook && n_ >= kLeast) return asked_ = false, found;
+    }
+    if (now - begun_ > kGiveUp) return asked_ = false, gave_up;
+    return nothing;
+  }
+  head::Vec3 seat() const { return {sum_.x / n_, sum_.y / n_, sum_.z / n_}; }
+
+ private:
+  bool asked_ = false;
+  double begun_ = -1, seen_ = -1e9, from_ = 0;
+  int n_ = 0;
+  head::Vec3 sum_;
+};
+
 // The viewer's own distance between the eyes, for a camera tracker. Its distance wanders by several mm and falls to
 // 30 mm and less for seconds, still marked as tracked; it does so around the point midway between the eyes, which stays
 // good (docs/HEAD_WINDOW.md). So that point passes through as it is, without lag, and only the distance is replaced:

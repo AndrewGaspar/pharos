@@ -263,11 +263,17 @@ minutes in two starts; no refusal, no fault in the kernel's log). The network go
 - **Over time**: no drift over the six stills, and single pixels waver as much as without it (5.3 of 255). Three consecutive pictures of a turning
   camera show no trail (by eye). The turns with and without it had different views, so this doesn't compare them.
 - The HUD's marker stays sharp, because the HUD is drawn after it.
-- Not looked at: faces close up, night, water, dialogue, the other models and settings, and the full network.
+- Not looked at: night, water, the other styles and settings.
+
+**Faces, with the full network** (measured 2026-12-30, `preset=1`, 3840x2160, DLSS Quality, flat, a story cutscene by day in a tavern, two people; six pairs, each
+the network's input and output of the same frame): DLSS 5 takes 7.1 to 7.2 ms at this size. In six crops around faces (three frames, 0.7 to 0.9 thousand pixels
+wide) the contrast is 3 to 9 % lower and the saturation 1 to 8 % lower; the brightness stays within 1 of 100. The measure of fine detail goes from 7 % less to 14 %
+more, so it shows no gain. By eye the change is small: skin is less red and a little more even in its light, hair is slightly lifted in the dark, eyes and features
+stay the same. The light network wasn't tried on the same frames.
 
 ## Next steps
 
 1. Pictures for the person who owns this project, who decides whether the look is worth 3 ms.
-2. If so: faces, night and dialogue, the three models, and what `tone` and `structure` do in the game.
+2. If so: night, the three models, and what `tone` and `structure` do in the game.
 3. A public release with DLSS 5 in it would need NVIDIA's SDK or its consent, or a user who brings the library; that is a
    separate decision.

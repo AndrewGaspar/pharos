@@ -175,7 +175,7 @@ value = 3
 effort = 4
 who = "decision"
 blocked = "the look: whether it is worth 3 ms a picture"
-origins = { state = "missing", evidence = 'DLSS5.md "In the game"', note = "Runs in the lab only, with the library from NVIDIA's RTX Remix, which is never shipped. Measured 2026-12-30 on an RTX 5090 at 2560x1440: 155 to 126 fps flat, 88 to 59 in 3D, works with frame generation; paler and flatter, no new detail seen. It goes over Direct3D 12, as Direct3D 11 is refused.", todo = "if the look is wanted: faces, night, dialogue, the three models", blocked = "", doing = "" }
+origins = { state = "missing", evidence = 'DLSS5.md "In the game"', note = "Runs in the lab only, with the library from NVIDIA's RTX Remix, which is never shipped. Measured 2026-12-30 on an RTX 5090 at 2560x1440: 155 to 126 fps flat, 88 to 59 in 3D, works with frame generation; paler and flatter, no new detail seen, on faces too (full network, 4K, 7.2 ms). It goes over Direct3D 12, as Direct3D 11 is refused.", todo = "if the look is wanted: night, the three models", blocked = "", doing = "" }
 odyssey = { state = "missing", with = "origins" }
 valhalla = { state = "missing", with = "origins" }
 syndicate = { state = "missing", with = "origins" }
@@ -688,7 +688,7 @@ keys = ["head.*"]
 needs = "stereo"
 value = 3
 effort = 4
-origins = { state = "lab", evidence = 'HEAD_WINDOW.md "Checked live"', note = "Off by default; simulated eyes only.", problem = "Glaring white patches in dark interiors when leaning.", todo = "Try the head-tracked window on the real 3D display", who = "eyes", value = 4, effort = 1 }
+origins = { state = "lab", evidence = 'HEAD_WINDOW.md "Checked live"', note = "Off by default. Played on the real 3D display with eye tracking (30 December 2026, v45): worked, with faults in HUD, texts, focus and reticles; the cures in v46 were seen in the lab the same day, with a fixed viewer.", problem = "Glaring white patches in dark interiors when leaning; close-ups in cutscenes are framed off away from the middle; the camera can end up in a wall in narrow rooms.", todo = "Play v46 on the 3D display: the cures, and Where I sit now", who = "eyes", value = 4, effort = 1 }
 odyssey = { state = "missing", blocked = "the real-display check in Origins" }
 valhalla = { state = "missing", blocked = "the real-display check in Origins", effort = 5 }
 syndicate = { state = "missing", blocked = "the real-display check in Origins" }

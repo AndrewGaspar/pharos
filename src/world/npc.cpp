@@ -270,6 +270,11 @@ unsigned g_tls_min_free = kTlsSlots;
 
 } // namespace
 
+float npc_camera_player_distance() {
+  static const bool known = g_base || verify_code();
+  return known ? camera_player_distance() : -1;
+}
+
 void npc_on_present() {
   static ULONGLONG last = 0;
   ULONGLONG now = GetTickCount64();
