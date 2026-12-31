@@ -53,7 +53,7 @@ hits ([STEREO.md](STEREO.md)).
 
 **Zoom:** life-size narrows its window by the game's lens over the normal one (45° vertical), so aiming still zooms.
 
-**While aiming** (`aim=hold`; built on 30 December 2026, *test* only, not run in the game yet). A player with eye tracking found the
+**While aiming** (`aim=hold`; built on 30 December 2026, *test* and *live*, below). A player with eye tracking found the
 bow's reticle and Senu's rings hard to find: they sat 10 to 25 cm beside the display's middle, and the reticle follows the game's line of
 sight, which such a head sees far from the middle. Without movement sideways and up the middle of the picture is that line at every
 depth (`head_window_test.cpp`), so the reticle, what lies under it and the blur around it are in the middle. The distance from the
@@ -65,13 +65,13 @@ display still counts: letting go of it would zoom the picture each time. The sig
   the lens was 0.65 of its usual width during the search and unchanged in free flight (*live*, one session), so free flight keeps the
   movement. A cutscene with a narrow lens far from the player would hold still, too.
 
-**The viewer's place** (`viewer=eyes`; built on 30 December 2026, *test* only). Without it the game's own framing is seen from in front of the
+**The viewer's place** (`viewer=eyes`; built on 30 December 2026, *test* only: the lab has no eye tracker). Without it the game's own framing is seen from in front of the
 display's middle at `distance`; who sits elsewhere sees everything shifted for good. `[openxr] recenter_key` (F8) or `recentre=here` ("Middle of the
 window view" in Sight) takes the mean place of the eyes over half a second in which they are tracked throughout (`SeatFinder`, `eye_page_test.cpp`),
 gives up after five seconds, says so in `pharos.log` and saves the place as `centre`. `recentre=middle` goes back. Seen from a place beside
 the middle the picture is then no longer exactly the one a real window would show.
 
-**Depth of field** (built on 30 December 2026, *test* only). The window draws from another place than the game's camera: a viewer 750 to 800 mm away
+**Depth of field** (built on 30 December 2026, *test* and *live*, below). The window draws from another place than the game's camera: a viewer 750 to 800 mm away
 with `distance=600` moves it 0.9 to 1.25 m back, and faces in a cutscene's close-ups were out of focus while wide shots were sharp (a player's
 pictures). The engine's blur radius is `|a/z + b|` pixels, so it is sharp at `-a/b` metres (*static*, all eight shaders of Origins). `src/stereo/eye_blur.h` adds the camera's
 movement along its line of sight to that distance and keeps `b`, the blur at infinity. With the game's shaders a spot of light on a face at 1.5 m
@@ -97,6 +97,14 @@ with the same faults passes `eye_page_test.cpp` (*test*). In the game a pair 25 
 it was, where v38 lost over half its depth, and a pair 5 mm apart left the view in place, where v38 took the
 viewer for gone and went back to the middle after three seconds (*live*, table below). `viewer=openxr` keeps the
 runtime's distance: a headset's is exact, and a panel's eyes go back to the runtime with the picture.
+
+**v46 in the game** (*live*, 30 December 2026, RTX 5090, 3840x2160 half side by side, a copy of a player's save in Alexandria, a fixed viewer up to 130 mm to
+the side, 45 to 60 mm up, at 770 mm, `distance=600`; pictures of both eyes, no real display):
+
+- The HUD is at the same place in both eyes, within 0.1 pixel, with the window view and without. A marker's distance stays beside it.
+- The bow's reticle and Senu's ring are in the middle while aiming, and the log says when aiming is over. Senu's thick ring for a target found wasn't seen.
+- Faces in one tavern cutscene are sharp. The map shows the same picture as without the window view. Photo mode works, marks in place.
+- Frame rate at one place indoors: 91.8 and 89.6 fps with the window view, 91.1 without (24 s each).
 
 ## Checked live
 
@@ -236,6 +244,8 @@ what the shaders do with a negative one wasn't looked up). So the old build coul
   2026-12-27, in its own sample). The tracker's own log gives its zone for this monitor: 20 cm to each side at 50 cm
   from the screen, 45 cm at 90 cm, 48 cm at 130 cm, and nothing beyond that. The view then stays put, as described above. `reach=200` ends the effect just before
   that; for more effect with less leaning, raise `motion` (up to 2; above 1 it no longer matches a real window).
-- **Not run in the lab:** a cutscene, the Predator Bow, enemy markers, and the sensor rig with these changes.
+- **The camera can end up in a wall** (*live*, 30 December 2026): with the viewer 130 mm to the side in a narrow room the near wall filled both eyes. The
+  window doesn't ask the game where walls are. Not cured; a shorter reach near walls would do it, but the mod would need the distance to them.
+- **Not run in the lab:** the Predator Bow, enemy markers, and the sensor rig with these changes.
 - An untracked icon floating above something takes the depth behind it, and icons pinned to the screen's edge stay there.
 - The zoom's 45° reference is fixed: a field-of-view setting other than 100 % changes life-size's scale.

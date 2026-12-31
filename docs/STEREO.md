@@ -669,7 +669,7 @@ depth to the first surface it meets. If something hides that point from the move
 last seen beside the obstacle stands in. The flat HUD lies on the glass (next paragraph). `tools/interop-test/head_markers_test.sh` checks the shader against exact projections
 (offline: icons within 0.001 NDC, the crosshair within 0.006).
 
-**Origins' flat HUD lies on the glass** (built on 30 December 2026, not run in the game yet). The game draws it with a camera of its own at the origin and
+**Origins' flat HUD lies on the glass** (built on 30 December 2026; *live* the same day: the same place in both eyes within 0.1 pixel, and 6 pixels from v45's in each eye). The game draws it with a camera of its own at the origin and
 everything on a plane 2.5 m ahead. Through v45 that camera got the eyes' offsets like the scene's, so the HUD stood in front of the glass: with
 32.5 mm and 4 m by 6 of 1920 pixels in each eye. With the head window the offsets are larger and follow the viewer: 128 mm and 5.05 m, from a
 player's log, give 34 pixels (computed), and the level badge at the right edge was partly outside the left eye's picture (reported). Now that camera
@@ -715,7 +715,7 @@ it was left out: over a bush its "64 m" read "6 4m" in one eye (live, pharos-han
 right above leads the text too: "64 m" stays whole and under its icon in both eyes over bushes, posts and Bayek's head (live,
 pharos-hang r23, and r25 with the head window on). World text without an icon took a depth per letter through v45.
 
-**A text in the world decides once for the whole word** (built on 30 December 2026, offline only). A player with the head window saw a distance fall apart and drift
+**A text in the world decides once for the whole word** (built on 30 December 2026; *live* the same day with one quest marker: the distance stays beside it). A player with the head window saw a distance fall apart and drift
 away from its marker. Every recorded distance of a marker *set on the map* is drawn after its icon and lies within the limits above, also from where that
 player sat (computed); a *quest's* marker is in no recording with its distance, so its order isn't known. Now each such draw is issued twice: first the
 letters' places go into a buffer and nothing is drawn, then every letter reads the box around the word. The word takes the icon drawn before it, if that is
@@ -1146,7 +1146,7 @@ it can't happen. The library now loads at the start in 3D too, as with a flat pi
 
 Dialogue, cutscenes and photo mode haven't been looked at. `eye_size=window` has none of this.
 
-**The cure for both** (`src/stereo/eye_blur.h`; built on 30 December 2026, **not run in the game yet**): while the scene is drawn half as wide, the sideways part of these steps is halved at the draw; the
+**The cure for both** (`src/stereo/eye_blur.h`; built on 30 December 2026; it runs in the game, where the log says `sideways halved` for the depth of field in a cutscene, but **the picture hasn't been compared with and without it there**): while the scene is drawn half as wide, the sideways part of these steps is halved at the draw; the
 upright part stays, so a slanted step keeps its place on the monitor. A shader is known by its hash, and its block's name, size, place and the field's offset must be the ones in the table; the blurred
 picture must have half the window's shape. Otherwise the draw is left alone, as with `window`, `half` and a flat picture. The glow's filters read the nearest pixel: half of an odd step lies on the edge
 between two, so they get a little less than half and the glow stays in the middle. A picture counts as half as wide within 6 % or one
