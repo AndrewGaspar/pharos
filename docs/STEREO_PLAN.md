@@ -1223,6 +1223,23 @@ The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, 
 - *On a card* (dev.3, the laptop's AMD card, 29 December 2026, nothing about a card in the kernel's log): in two parts, 00:22 to 00:35 and 00:42 to 00:45, each run of the picture half that a card gets has passed, but for the two in which 3D is refused for lack of memory. The first part ended when the run with a display that turns 2D and back met the test's own time limit; the second has it whole, with readable upload memory (`cached`), the GPU's own copies of constants (`tails`) and the `show` settings.
   With dev.2 that same run stopped after two seconds with "the GPU did not finish", while 3D was starting, without a kernel message. The test had hidden gamescope's socket from its Vulkan layer. Since the socket is there it hasn't happened again (two runs). That this was the cause is inferred, not proven.
 
+### Ray tracing in 3D (r44 and r45, 30 December 2026)
+
+*Live and measured*, RTX 5090, 3840x2160 for each eye, DLSS Quality, DLL 40e70ba2 with `[eyes] tracing=1` and the group `clusters`, ManualSave02 at Gibara's harbour. Ray tracing was set to "Standard" in the game's menu while 3D was off. r39 ended before that, because of the lab script.
+
+- **Equal at distance 0:** with ray tracing as without it, before and after the camera moved (10 or 11 comparisons each): at most 0.0051 % of the pixels were more than 10 of 255 apart.
+- **Ray passes:** in steady 3D the right eye got as many as the left in every report read (19 in r44, 2 in r45).
+- **Eyes apart, looked at:** standing and walking, before and after 3D off and on. No fault seen; average brightness of the two eyes within 1 % (r45, four pairs, one of them without ray tracing).
+- **Refusals:** one in each start, in the menu while the setting changed and 3D was off ("it isn't known that the CPU has placed what rays meet", more than 65,536 of them). Each passed by itself after about 16 s. None with 3D on.
+- **Frame rate** (r44, one measurement each of 20 s in 3D and about 26 s flat, no generated frames, nothing shared between the eyes):
+
+| | 3D, frames for each eye a second | Flat |
+| --- | --- | --- |
+| Ray tracing "Standard" | 38.6 | 73.4 |
+| Off | 42.1 | 85.0 |
+
+**Not tried in the game:** loading a save with ray tracing on; changing the setting while 3D is on; ray tracing with generated frames; other places and times of day. Both starts ended before the first two because the lab script didn't recognise a page (a sunlit wall behind the compass in r44, a list with a single save in r45).
+
 ### Frame generation in 3D
 
 **Now: kept off.** The game's generator makes frames from one picture, the left eye's, and from a back buffer in which our pair already stands. In a start with 3D the mod therefore answers for the game's switch (`anvil12_eyes_framegen.cpp`):
@@ -1811,6 +1828,16 @@ Whether the right eye's camera really stands beside the left one there can't be 
 - **How the mod knows that the map is open** is open too: the camera's height, or the first call's elements.
 - **Relief: left out.** *Live* (log): the map's camera stands 5,800 to 10,200 m up. *Calculated* for 5,800 m: 65 mm gives a 100 m mountain far less than a thousandth of a pixel, and 5 pixels would need eyes 1.4 km apart: a toy landscape. A possible extra later. Origins and Odyssey have none added either: their maps use the same eye distance as the world (docs/STEREO.md).
   The map's camera has a lens for 19 pixels, and the picture showed 24: the land was not moved at all, and the shift was still the world's ("Flat while the lens changes").
+
+**In the release's settings (r40 and r45, live, measured in pairs, 30 December 2026).** `markers=1` from the launch, without the interface recorder; DLL 40e70ba2. Right eye minus left, 3840 pixels for each eye:
+
+| | Icons, names, ring | Land | "The map is open" in the log |
+| --- | --- | --- | --- |
+| Just opened (r40 and r45) | 0 px | 48 px | no |
+| After moving it sideways, x1 (r45) | 38 px | 38 px | yes |
+| After zooming in, x2 (r45) | 38 px | 38 px | no new line, so no gap seen during the zoom |
+
+The map opens looking straight down, and the mod refuses a camera matrix without any turn (static, by the author of the code). So the icons reach the land only once the map has been moved. Not tried: opening the map a second time without moving it.
 
 ### What is missing
 
