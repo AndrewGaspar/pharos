@@ -960,7 +960,7 @@ DLSS's parameters can still name a texture that the game has released. Such name
 
 ### Ray tracing for both eyes
 
-*Built and tested in software, 29 December 2026. **Never run in the game.** The package refuses 3D with ray tracing until the lab has shown it clean; the lab's build has `tracing=1`. "Captured" means r5, r11 and r23's pair of frames at one place, "Standard" (`gi_mode` 1) against off.*
+*Built and tested in software, 29 December 2026. The package refused 3D with ray tracing up to dev.14. *Since then:* seen in the game in r44 and r45, and allowed in dev.15 ([Ray tracing in 3D](#ray-tracing-in-3d-r44-and-r45-30-december-2026)). "Captured" means r5, r11 and r23's pair of frames at one place, "Standard" (`gi_mode` 1) against off.*
 
 - **What the rays meet is shared.** Neither eye's camera is in it: the rays of the four tracing shaders start at places in the world (static), and the CPU lists the 76 things in it (captured). So its buffer has no copy, the right eye builds nothing, and its views name the left eye's.
   Before, the right eye built its own beside the left one's. The game doesn't build in every frame (captured), so after a switch to 3D the right eye would have traced a structure that was never built. *Tested in software:* with dev.7 the eyes differ in 11 of 163 frames after such a switch, up to the next build.
@@ -976,7 +976,7 @@ DLSS's parameters can still name a texture that the game has released. Such name
 
 ### Ray tracing in 3D: three checks
 
-*Built 30 December 2026 (`src/ports/anvil12_eyes_boxes.cpp`), tested in software and on the laptop's AMD card. **Never run in the game.** They work with `tracing=1`, so not in the package as it ships.*
+*Built 30 December 2026 (`src/ports/anvil12_eyes_boxes.cpp`), tested in software and on the laptop's AMD card. They work with `tracing=1`, which the package has since dev.15; run in the game in r44 and r45 ([Ray tracing in 3D](#ray-tracing-in-3d-r44-and-r45-30-december-2026)).*
 
 The right eye builds nothing and traces what the left one has built. That is right only while three things hold. A log wouldn't show that one doesn't: the picture would just be wrong. So each is checked at every submission, and if one doesn't hold, no list with ray tracing runs for the right eye from there on and 3D goes off, with a sentence of its own on Quiver's page.
 
@@ -1264,7 +1264,7 @@ Packaged 2026-12-28 for product 66088 (`scripts/package-port blackflag GAME_INST
 The options in the last column are Quiver's: it writes the game's `ACBlackFlag.ini` before a start and can take the change back. None has a value unless the person chooses one, or the preset **"Odyssey 3D"**: `sbs`, 3840x2160, ray tracing and Frame Generation off. Until dev.6 the preset set `auto`, which would have stayed flat without a word: Quiver gives the game's Steam copy no `QUIVER_DISPLAY_*` (reported by the coordinator, 2026-12-29). With `sbs` every start is in 3D, also on an ordinary monitor. The mod keeps the picture flat there only if Hyprland answers it; in the person's start, from Steam, it can't reach Hyprland (the coordinator's finding, 2026-12-29), and then an ordinary monitor shows both halves. The page says so. *Tested offline:* `mod-preset` (Hyprland answers), `mod-unreached`, `mod-silent` and `mod-valve` (it doesn't: flat for at most 2 seconds, then the pair for good). The keys are those that the lab has written for each run, and the game obeyed (live). Through Quiver they haven't been written yet.
 The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, so without the preset or two changes in the menu 3D will stay flat and say so.
 
-- **Ray tracing is recognised** by three signs, and `[eyes] tracing=1` lifts the refusal, for the lab. The shipped ini doesn't name that key since dev.7, because Quiver's page shows every key it finds there; without it the refusal holds (the DLL's default):
+- **Ray tracing is recognised** by three signs, and `[eyes] tracing=1` lifts the refusal. The shipped ini sets it since dev.15. From dev.7 to dev.14 it didn't name the key, because Quiver's page shows every key it finds there; without the key the refusal holds (the DLL's default):
   - the game's `ACBlackFlag.ini` has `gi_mode` above 0. It is only read, again whenever it changes, so 3D doesn't come on in the main menu before the first load would end it. *Unknown:* when the game writes the file after a change in its menu. If only at its end, 3D stays off until the next start, which is what the sentence says;
   - a list builds or copies a structure to trace against: at most one a frame with "Standard" (captured), none with it off (live, r16 and r19);
   - a list uses a shader that asks for rays, by the compiler's flag in the shader (Resynced traces only from compute shaders, static), or a ray tracing pipeline. *Checked:* 37 of the game's 6,050 captured shaders have the flag, exactly those that ask for rays. In the eleven captured frames with ray tracing on and draws, such a shader ran in nine, but a build in only four, so builds alone, dev.1's only sign, can be missing. In two (r11, frames 6 and 7) both are missing: a pause does happen. In the four frames with ray tracing off there is neither.
@@ -1278,6 +1278,23 @@ The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, 
 - *Tested offline* (`eyes-test picture`, in software, 28 December 2026; dev.3 also on the laptop's AMD card, see the end of this list): the package's DLL with its shipped file, started for a 3D display: both halves, the layout and the readouts told to a stand-in for Quiver; off and on again; and since dev.2 all that is said above.
 - *On a card* (dev.3, the laptop's AMD card, 29 December 2026, nothing about a card in the kernel's log): in two parts, 00:22 to 00:35 and 00:42 to 00:45, each run of the picture half that a card gets has passed, but for the two in which 3D is refused for lack of memory. The first part ended when the run with a display that turns 2D and back met the test's own time limit; the second has it whole, with readable upload memory (`cached`), the GPU's own copies of constants (`tails`) and the `show` settings.
   With dev.2 that same run stopped after two seconds with "the GPU did not finish", while 3D was starting, without a kernel message. The test had hidden gamescope's socket from its Vulkan layer. Since the socket is there it hasn't happened again (two runs). That this was the cause is inferred, not proven.
+
+### Ray tracing in 3D (r44 and r45, 30 December 2026)
+
+*Live and measured*, RTX 5090, 3840x2160 for each eye, DLSS Quality, DLL 40e70ba2 with `[eyes] tracing=1` and the group `clusters`, ManualSave02 at Gibara's harbour. Ray tracing was set to "Standard" in the game's menu while 3D was off. r39 ended before that, because of the lab script.
+
+- **Equal at distance 0:** with ray tracing as without it, before and after the camera moved (10 or 11 comparisons each): at most 0.0051 % of the pixels were more than 10 of 255 apart.
+- **Ray passes:** in steady 3D the right eye got as many as the left in every report read (19 in r44, 2 in r45).
+- **Eyes apart, looked at:** standing and walking, before and after 3D off and on. No fault seen; average brightness of the two eyes within 1 % (r45, four pairs, one of them without ray tracing).
+- **Refusals:** one in each start, in the menu while the setting changed and 3D was off ("it isn't known that the CPU has placed what rays meet", more than 65,536 of them). Each passed by itself after about 16 s. None with 3D on.
+- **Frame rate** (r44, one measurement each of 20 s in 3D and about 26 s flat, no generated frames, nothing shared between the eyes):
+
+| | 3D, frames for each eye a second | Flat |
+| --- | --- | --- |
+| Ray tracing "Standard" | 38.6 | 73.4 |
+| Off | 42.1 | 85.0 |
+
+**Not tried in the game:** loading a save with ray tracing on; changing the setting while 3D is on; ray tracing with generated frames; other places and times of day. Both starts ended before the first two because the lab script didn't recognise a page (a sunlit wall behind the compass in r44, a list with a single save in r45).
 
 ### Frame generation in 3D
 
@@ -1985,6 +2002,16 @@ with its near plane of 0.1 instead of 18066, and every depth it reads is far too
 **The test** (`tools/lab/eyes-test map`): an interface laid out like Resynced's, drawn over the finished picture: 60 frames of map (standing, then moving), play, a loading screen with the map's interface and no depth, a spyglass, play with nothing near, a menu's tab and the map again. `tools/lab/eyes-map` looks for each element's edges in both eyes, in every frame. *Measured there* (software driver): the icons, the ring and the info box
 lie 11 pixels to the left and to the right, as calculated, from the fifth frame on; coming from the menu's tab at once; the menu, a cut icon's cut and what is drawn afterwards with the game's viewport are where they belong; the end is sharp. To the bit as without the option: an interface that isn't the map's though recorded as our calls. The runs that must fail do: the viewport not set
 back, calls that nobody fills when 3D goes off between recording and submitting, and those filled with what was there before.
+
+**In the release's settings (r40 and r45, live, measured in pairs, 30 December 2026).** `markers=1` from the launch, without the interface recorder; DLL 40e70ba2. Right eye minus left, 3840 pixels for each eye:
+
+| | Icons, names, ring | Land | "The map is open" in the log |
+| --- | --- | --- | --- |
+| Just opened (r40 and r45) | 0 px | 48 px | no |
+| After moving it sideways, x1 (r45) | 38 px | 38 px | yes |
+| After zooming in, x2 (r45) | 38 px | 38 px | no new line, so no gap seen during the zoom |
+
+The map opens looking straight down, and the mod refuses a camera matrix without any turn (static, by the author of the code). So the icons reach the land only once the map has been moved. Not tried: opening the map a second time without moving it.
 
 ### What is missing
 
