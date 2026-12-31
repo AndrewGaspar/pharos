@@ -382,8 +382,16 @@ window its real place again (WM_SIZE 1280x2160), Wine then has it on the 3D moni
 where 3840x2160 is in the mode list. At 00:24 it switched again while Wine still had the window on the main monitor. That
 Origins switches because of that message is inferred from the 0.1 s between them; the stand-in is told to.
 
-The mod can't move a picture that is in the wrong place, in 2D either. The monitor and size for a launch are Quiver's to set
-(its DISPLAY-PROFILES.md).
+The mod can't move a picture that is in the wrong place, but it can move the window (`[display] move_to_shown`, on; Origins; built on 30 December 2026). In a player's session the
+game started on *Automatic*: X had no main monitor, the first was the 5120x1440 one, whose list has no 3840x2160, so the game chose 1920x1080 and its picture
+filled a corner of the 3840x2160 monitor until they refocused the window (reported, with the log). That made Wine move the window, and Origins sets its
+display up again when its window has come to another monitor (static: WM_MOVE and WM_WINDOWPOSCHANGED, 0xa60f4c and 0xa60f00, to 0xa6c690 and 0xa4c520). So when the game
+covers the monitor Wine has it on, the compositor shows it on another one and both sides know that for 1.5 s on end, Pharos puts the window onto the shown monitor
+itself. Only while it is the foreground window, without activating it, at most twice a start and 5 s apart, never for a smaller window, also in 2D; each time `pharos.log` has a line. With a stand-in that makes Origins' display calls and answers a move as described (nested HypXRland on the AMD card, monitors side by side as
+the player's, 30 December 2026): without it the game stays at 1920x1080 in a part of the 3D monitor for the whole run (14 s) and flat; with it one move, 2 s after the game's window came up, and the picture fills the
+monitor at 3840x2160 with 3D on 1.2 to 1.5 s later (4 runs). A terminal that had the keyboard focus kept it. Wine still named the game as the foreground window then, so
+that condition is only as good as Wine's knowledge. Not run in the game yet, nor with one monitor. The monitor and
+size for a launch are still Quiver's to set (its DISPLAY-PROFILES.md).
 
 An older stand-in changed the main monitor's mode itself, which Origins doesn't do. Its pictures sat unscaled at 0,0, or up
 to 8,60 pixels off with the right main monitor. `game4` shows the first for a moment only, and the second not at all.
@@ -658,8 +666,14 @@ marker shader then takes an icon back to the game's view, matches its target the
 the way that target moved between the two views. Labels follow their icon. The crosshair, its spread
 marks and icons without a known target march along the game's own line of sight through the drawn
 depth to the first surface it meets. If something hides that point from the moved camera, the scene
-last seen beside the obstacle stands in. The head window doesn't move the flat HUD. `tools/interop-test/head_markers_test.sh` checks the shader against exact projections
+last seen beside the obstacle stands in. The flat HUD lies on the glass (next paragraph). `tools/interop-test/head_markers_test.sh` checks the shader against exact projections
 (offline: icons within 0.001 NDC, the crosshair within 0.006).
+
+**Origins' flat HUD lies on the glass** (built on 30 December 2026; *live* the same day: the same place in both eyes within 0.1 pixel, and 6 pixels from v45's in each eye). The game draws it with a camera of its own at the origin and
+everything on a plane 2.5 m ahead. Through v45 that camera got the eyes' offsets like the scene's, so the HUD stood in front of the glass: with
+32.5 mm and 4 m by 6 of 1920 pixels in each eye. With the head window the offsets are larger and follow the viewer: 128 mm and 5.05 m, from a
+player's log, give 34 pixels (computed), and the level badge at the right edge was partly outside the left eye's picture (reported). Now that camera
+is the same for both eyes, except with `convergence=0`: parallel eyes put the whole scene in front of the display, where a HUD on it would look farthest away. The crosshair still takes the scene's depth by itself. Odyssey's HUD camera was always left alone.
 
 A quarter-resolution history holds newly visible foreground depth for 120 ms and eases back
 as an obstruction clears. Stereo replay uses the same history for both eyes. The icon batch
@@ -699,7 +713,14 @@ drawn. Text takes the depth of the icon drawn before it, if that lies to its lef
 also covers prompts without a badge, which have a key plate. A marker's distance stands 0.05 to 0.08 below its icon, so
 it was left out: over a bush its "64 m" read "6 4m" in one eye (live, pharos-hang r21, the head window on). Now an icon
 right above leads the text too: "64 m" stays whole and under its icon in both eyes over bushes, posts and Bayek's head (live,
-pharos-hang r23, and r25 with the head window on). World text without an icon still takes a depth per letter.
+pharos-hang r23, and r25 with the head window on). World text without an icon took a depth per letter through v45.
+
+**A text in the world decides once for the whole word** (built on 30 December 2026; *live* the same day with one quest marker: the distance stays beside it). A player with the head window saw a distance fall apart and drift
+away from its marker. Every recorded distance of a marker *set on the map* is drawn after its icon and lies within the limits above, also from where that
+player sat (computed); a *quest's* marker is in no recording with its distance, so its order isn't known. Now each such draw is issued twice: first the
+letters' places go into a buffer and nothing is drawn, then every letter reads the box around the word. The word takes the icon drawn before it, if that is
+to its left or right above; else the tracked target its icon would find; else it lies on the glass where the game put it. `head_markers_test.sh`
+holds text and icon together in both orders, with and without the head window, over a depth edge (2136 checks in all).
 
 An icon is two triangles and 62 empty ones at its corner (live dump, r43). They draw nothing, but used to
 record the depth behind the corner, which a label could pick up. Origins' marker shader now drops them.
@@ -1124,6 +1145,39 @@ it can't happen. The library now loads at the start in 3D too, as with a flat pi
   `sampleOffsets` to the place in the picture.
 
 Dialogue, cutscenes and photo mode haven't been looked at. `eye_size=window` has none of this.
+
+**The cure for both** (`src/stereo/eye_blur.h`; built on 30 December 2026; it runs in the game, where the log says `sideways halved` for the depth of field in a cutscene, but **the picture hasn't been compared with and without it there**): while the scene is drawn half as wide, the sideways part of these steps is halved at the draw; the
+upright part stays, so a slanted step keeps its place on the monitor. A shader is known by its hash, and its block's name, size, place and the field's offset must be the ones in the table; the blurred
+picture must have half the window's shape. Otherwise the draw is left alone, as with `window`, `half` and a flat picture. The glow's filters read the nearest pixel: half of an odd step lies on the edge
+between two, so they get a little less than half and the glow stays in the middle. A picture counts as half as wide within 6 % or one
+pixel on each side, whichever is more (the glow goes down to a few pixels), and a block whose steps are longer than 64 pixels isn't the
+pass's own and is left alone. `[stereo] round_blur=0` switches it off, for comparisons.
+
+`tools/lab/eye-blur-test ShaderDataDX11.bin` runs the game's own shaders on a spot of light, no game (llvmpipe, 30 December 2026; the constants are the usual ones, assumed, not the engine's): light spread
+sideways x upwards in pixels of the monitor, full width / half / half with the cure: depth of field, radius 20: 18.8x18.8 / 36.7x18.8 / 18.8x18.8; 15 glow steps of two pixels: 10.9x10.9 / 20.2x10.9 / 10.8x10.9.
+
+The other passes with steps over the picture (static, from the shaders; Origins 1.62):
+
+| Pass | Its steps | With `width` |
+|---|---|---|
+| `DOFBokehBlur1A/1B/2Pass` | `blurDir0..2`, one pixel each | cured |
+| `BloomFilterPass`, `GaussianBloom7Pass` | `sampleOffsets` | cured |
+| `BloomPass`, the downscales | merge a block of pixels into one | right: the block is half as wide on the monitor already |
+| Depth of field: `DOFBokehWeightPass` and the one that writes the radius | none, or the pixel itself | right (the head window moves the focus of all eight: HEAD_WINDOW.md) |
+| Reflections (`NewSSLR*`) | rays through the projection; neighbours only to fill gaps | right |
+| Ambient occlusion (`SSBCAOPass`) | a radius through the projection | right |
+| Its smoothing (`SSBCHoriz/VertPass`) | a fixed number of pixels, written into the shader | smooths twice as far sideways, within one surface; left alone |
+| `SharpenPass` | the next pixel, written into the shader | sharpens an edge twice as wide sideways; left alone |
+| Skin (`SSSBlurPass`) | pixels: `width` over the distance, times 1/size | too wide, unless the engine's `width` follows the size: not known |
+| Motion blur | the motion as a share of the picture, times `AspectRatioAndStrength` | right, unless that follows the size: not known |
+| `OutlineParams`, `GaussianBlur*`, `StarFilterPass`, `FilterPass`, `CSFilterPass`, `RadialBlurPass` | shares of the picture | not known whether they run on the scene |
+
+How much the two that are left alone can show (estimated from the shaders, not seen): `SharpenPass` moves a pixel by at most a sixteenth of the step beside it, over one column of an eye 1920 wide, and a half side by side
+picture has no finer column to show; the smoothing takes four pixels in a row of a picture half the scene's size, at Quality 24 of the monitor's 3840 columns in place of 12 and weighted by distance and slope, so the soft dark in a corner
+runs a little wider sideways and doesn't cross an edge. Both should be hard to see.
+
+For those not known the lab's log has a line `stereo: blur HASH ...` with the engine's constants and the sizes of the pictures, once for each size. `tools/lab/world-look --on HOST blurs head.mode=off` looks at
+the save, the inventory and the hall with `window`, `width` without the cure, `width` with it, and `window` again.
 
 **5. The lab check,** which also decides about `auto` as the default. Two launches at 3840x2160 `hsbs`, about 15 minutes together, in an instance that is down:
 

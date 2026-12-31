@@ -239,10 +239,10 @@ void run_badge(const BadgePipe& p, const std::vector<Vert>& badge, const std::ve
 struct UiDraw { aco::MarkerRole role; bool sprite; std::vector<Vert> in, out; };
 struct UiPipe {
   struct Shader { ComPtr<ID3D11GeometryShader> gs; bool records; };
-  Shader badge, number, plain_icon, icon, text;
+  Shader badge, number, plain_icon, icon, text, word;
   ComPtr<ID3D11VertexShader> plain_vs, rich_vs, sprite_vs;
-  ComPtr<ID3D11Buffer> anchors[2];  // the badge's, the last icon's
-  ComPtr<ID3D11ShaderResourceView> views[2];
+  ComPtr<ID3D11Buffer> anchors[3];  // the badge's, the last icon's, the letters of the text being drawn
+  ComPtr<ID3D11ShaderResourceView> views[3];
 };
 UiPipe ui_pipe(const BadgePipe& b) {
   UiPipe p;
@@ -260,6 +260,13 @@ UiPipe ui_pipe(const BadgePipe& b) {
   p.badge = make("#define LOGO\n#define PLAIN\n", true), p.number = make("#define RICH\n#define LEVEL\n", false);
   p.plain_icon = make("#define LOGO\n#define ICON\n#define PLAIN\n", true), p.icon = make("#define LOGO\n#define ICON\n", true);
   p.text = make("#define TEXT\n", false);
+  {
+    const D3D11_SO_DECLARATION_ENTRY box{0, "TEXCOORD", 6, 0, 4, 0};
+    const UINT stride = 16;
+    auto g = compile("#define HEAD\n#define WORD\n" + source, "gs_5_0");
+    dev->CreateGeometryShaderWithStreamOutput(g->GetBufferPointer(), g->GetBufferSize(), &box, 1, &stride, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &p.word.gs);
+    if (!p.word.gs) std::puts("word pipeline"), std::exit(1);
+  }
   p.plain_vs = b.plain, p.rich_vs = b.rich;
   auto v = compile(R"(struct V{float4 p:SV_Position;float4 uv:TEXCOORD0;float4 color:COLOR0;float4 a:TEXCOORD1;
     float4 b:TEXCOORD2;float4 c:TEXCOORD3;float4 d:TEXCOORD4;uint i:InstanceID;};
@@ -268,7 +275,7 @@ UiPipe ui_pipe(const BadgePipe& b) {
   const std::vector<Vert> zeros(1536);
   D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
   sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER, sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, sv.Buffer.NumElements = 1536;
-  for (int i = 0; i < 2; ++i) {
+  for (int i = 0; i < 3; ++i) {
     p.anchors[i] = buffer(zeros.data(), 1536 * 16, D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE);
     dev->CreateShaderResourceView(p.anchors[i].Get(), &sv, &p.views[i]);
   }
@@ -303,6 +310,14 @@ void run_ui(const UiPipe& p, const BadgePipe& b, std::vector<UiDraw>& draws, con
     ID3D11Buffer* so[2] = {s.records ? p.anchors[to].Get() : out.Get(), s.records ? out.Get() : nullptr};
     ctx->IASetVertexBuffers(0, 1, vb.GetAddressOf(), &stride, zero);
     ctx->VSSetShader(d.role == Role::Label || d.role == Role::Level ? p.rich_vs.Get() : d.role == Role::Text || d.sprite ? p.sprite_vs.Get() : p.plain_vs.Get(), nullptr, 0);
+    if (d.role == Role::Text) {  // first the letters' places, then the text
+      ctx->UpdateSubresource(p.anchors[2].Get(), 0, nullptr, zeros.data(), 0, 0);
+      ctx->GSSetShader(p.word.gs.Get(), nullptr, 0);
+      ctx->SOSetTargets(1, p.anchors[2].GetAddressOf(), zero);
+      ctx->Draw(n, 0);
+      ctx->SOSetTargets(0, nullptr, nullptr);
+      views[0] = p.views[2].Get();
+    }
     ctx->GSSetShader(s.gs.Get(), nullptr, 0);
     ctx->SOSetTargets(2, so, zero);
     ctx->GSSetShaderResources(124, 4, views);
@@ -564,6 +579,67 @@ int main(int argc, char** argv) {
       run_ui(ui, badges, draws, t, v.camera(eye, 1, false), texture(v.depth({}, eye)).Get());
       together("enemy widget, head window", draws, 0, draws.size());
     }
+  }
+  // A quest's distance, whichever is drawn first: one piece with its icon if the target is known, and with an unknown one the
+  // whole word on the glass where the game put it. Without the window, and with it where the person sat on 30 December (a word fell
+  // apart, its letters far below the icon); the depth edge runs through the letters.
+  for (int sat = -1; sat < 5; ++sat) {
+    const Vec3 heads[]{{0, 0, .6f}, {.06f, .065f, .77f}, {.165f, .06f, .81f}, {-.15f, 0, .5f}, {.12f, -.05f, .9f}};
+    const View v(mini, heads[std::max(sat, 0)]);
+    for (int eye : {-1, 1})
+      for (const Vec3 q : {Vec3{20, 3, 569}, Vec3{-6, .5f, 40}, Vec3{.3f, .2f, 7}}) {
+        const float dv = eye * kEye, p0 = 1 / lens.x, p5 = 1 / lens.y;
+        auto clip = [&](Vec3 p) {
+          return sat >= 0 ? v.clip(p, eye) : F4{p0 * (p.x - dv) + p0 * dv / kConvergence * p.z, p5 * p.y, kNear, p.z};
+        };
+        const Camera c = sat >= 0 ? v.camera(eye, 1, false) : Camera{{0, 0, 0, -1}, {0, 0, 1 / kNear, 0}, {p0 * dv, p0 * dv, 1 / kConvergence, 1}, {}, {}, {}};
+        const F4 middle = sat >= 0 ? v.clip(q, 0) : F4{q.x * p0, q.y * p5, kNear, q.z};
+        Targets known{};
+        known.count = 1, known.points[0] = {q.x / q.z / lens.x, q.y / q.z / lens.y, 1 / middle.w, 0}, known.drawn[0] = ndc(middle);
+        std::vector<float> px(W * H, kNear / 300);
+        const float s = 2.27f / q.z;
+        const Vec3 at{q.x * s, q.y * s, 2.27f};
+        const F4 place = ndc(clip(at));
+        for (int i = 0; i < W * H; ++i)
+          if ((i % W + .5f) / W * 2 - 1 > place.x && 1 - (i / W + .5f) / H * 2 < place.y - .02f) px[i] = kNear / 2.5f;  // under the icon
+        auto edge = texture(px);
+        const UiDraw icon = part(Role::Icon, false, clip, at, 0, 0, .03f), text = part(Role::Text, false, clip, at, -.017f, -.058f, .006f, 4),
+                     frame = part(Role::Icon, true, clip, at, 0, 0, .022f), other = part(Role::Icon, true, clip, at, .3f, .2f, .02f);
+        auto spread = [&](const UiDraw& a) {  // of the vertices, how far each letter leaves its place in the word
+          float worst = 0;
+          const float k = (a.out[1].p.x / a.out[1].p.w - a.out[0].p.x / a.out[0].p.w) / (a.in[1].p.x / a.in[1].p.w - a.in[0].p.x / a.in[0].p.w);
+          for (size_t i = 6; i < a.in.size(); ++i) {
+            const F4 o = ndc(a.out[i].p), o0 = ndc(a.out[0].p), n = ndc(a.in[i].p), n0 = ndc(a.in[0].p);
+            worst = std::fmax(worst, std::fmax(std::fabs(o.x - o0.x - k * (n.x - n0.x)), std::fabs(o.y - o0.y - k * (n.y - n0.y))));
+          }
+          return worst;
+        };
+        auto under = [&](const UiDraw& t, const UiDraw& i) {  // the text's middle from its icon's, in the game's view
+          auto box = [&](const UiDraw& d, size_t n) { std::vector<Vert> o(d.out.begin(), d.out.begin() + n); return centre(o); };
+          const F4 a = box(t, t.out.size()), b = box(i, 6), a0 = centre(t.in), b0 = centre({i.in.begin(), i.in.begin() + 6});
+          const float k = sat >= 0 ? (i.out[1].p.x / i.out[1].p.w - i.out[0].p.x / i.out[0].p.w) / (i.in[1].p.x / i.in[1].p.w - i.in[0].p.x / i.in[0].p.w) : 1;
+          return F4{a.x - b.x - k * (a0.x - b0.x), a.y - b.y - k * (a0.y - b0.y), 0, 0};
+        };
+        std::vector<std::vector<UiDraw>> orders{{icon, text, frame}, {text, icon, frame}, {other, text, icon}, {text, frame}};
+        char what[128];
+        for (size_t o = 0; o < orders.size(); ++o) {
+          auto& d = orders[o];
+          run_ui(ui, badges, d, known, c, edge.Get());
+          std::snprintf(what, sizeof what, "distance order %zu, sat %d, eye %d, %.0f m", o, sat, eye, q.z);
+          const size_t word = o == 0 || o == 2 ? 1 : 0;
+          expect(what, {spread(d[word]), 0, 0, 0}, {}, .0002f);
+          expect(what, under(d[word], d[o == 0 ? 0 : o == 2 ? 2 : 1]), {}, .002f);
+        }
+        std::vector<UiDraw> lone{text};
+        run_ui(ui, badges, lone, Targets{}, c, edge.Get());
+        std::snprintf(what, sizeof what, "text alone lies on the glass, sat %d, eye %d", sat, eye);
+        expect(what, {spread(lone[0]), 0, 0, 0}, {}, .0002f);
+        // Where the game draws it in 2D.
+        const Vec3 mid{at.x + (-.017f + .0195f) * at.z * lens.x, at.y - .058f * at.z * lens.y, at.z};
+        const F4 flat{mid.x / mid.z / lens.x, mid.y / mid.z / lens.y, 0, 0};
+        const F4 got = centre(lone[0].out);
+        expect(what, {got.x, got.y, 0, 0}, flat, .0005f);
+      }
   }
   // Without the head window nothing changes but the last bit of rounding.
   std::srand(1);

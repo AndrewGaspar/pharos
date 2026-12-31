@@ -83,7 +83,7 @@ options = ["stereo.diff_gain", "stereo.effects", "stereo.skip"]
 
 [[page]]
 id = "head"
-options = ["head.mode", "head.depth", "head.motion", "head.screen_width", "head.distance", "head.reach"]
+options = ["head.mode", "head.recentre", "head.depth", "head.motion", "head.aim", "head.screen_width", "head.distance", "head.reach"]
 
 [[page.group]]
 title = "Headset screen"
@@ -92,7 +92,7 @@ options = ["openxr.width", "openxr.distance", "openxr.height", "openxr.recenter_
 
 [[page.group]]
 title = "Viewer"
-options = ["head.viewer", "head.openxr_on_nvidia", "head.at", "head.sway", "head.period", "head.ipd"]
+options = ["head.viewer", "head.centre", "head.openxr_on_nvidia", "head.at", "head.sway", "head.period", "head.ipd"]
 
 [[page]]
 id = "world"
@@ -907,11 +907,23 @@ apply = "live"
 [option."head.mode"]
 type = "enum"
 label = "Window view"
-help = "Draws the scene from where your eyes are, so leaning looks around things; the game's camera and aim don't change (experimental). Needs Stereo 3D: in 2D, clouds, light and icons go wrong."
+help = "Draws the scene from where your eyes are, so leaning looks around things; the game's camera and aim don't change (experimental). Needs Stereo 3D (in 2D, clouds, light and icons go wrong) and turns off Frame Generation in 3D."
 values = [
   { value = "off", label = "Off" },
   { value = "miniature", label = "Miniature world", help = "The game's framing; the display is a window at Stereo 3D's screen distance." },
   { value = "life-size", label = "Life size", help = "The world at its real size behind the display." },
+]
+level = "basic"
+apply = "live"
+
+[option."head.recentre"]
+type = "enum"
+label = "Middle of the window view"
+help = "Needs a display with eye tracking. Sit as you play and choose Where I sit now: from there you see the game's own framing."
+values = [
+  { value = "keep", label = "Leave it as it is" },
+  { value = "here", label = "Where I sit now", help = "Takes half a second; this choice then goes back by itself." },
+  { value = "middle", label = "In front of the display", help = "Back to the display's middle, at the viewing distance." },
 ]
 level = "basic"
 apply = "live"
@@ -936,6 +948,17 @@ max = 2.0
 step = 0.05
 precision = 2
 unit = "×"
+level = "advanced"
+apply = "live"
+
+[option."head.aim"]
+type = "enum"
+label = "While aiming"
+help = "What the picture does while you draw a bow or search with Senu."
+values = [
+  { value = "hold", label = "Hold still", help = "It stops following your head sideways and up, so the reticle is in the middle." },
+  { value = "move", label = "Keep moving", help = "It goes on following your head." },
+]
 level = "advanced"
 apply = "live"
 
@@ -985,6 +1008,13 @@ values = [
   { value = "eyes", label = "The display's eye tracking", help = "From HypXRland, with the game filling the 3D display." },
   { value = "openxr", label = "OpenXR", help = "A headset or 3D display shows the picture. Start its service and connect the headset before the game. Needs Stereo 3D for depth, and HDR off in the game." },
 ]
+level = "advanced"
+apply = "live"
+
+[option."head.centre"]
+type = "string"
+label = "Your place"
+help = "With a display's eye tracking: where you sit, in mm from its centre: right, up, towards you. Middle of the window view fills it in; 0,0,0 is in front of the display."
 level = "advanced"
 apply = "live"
 
@@ -1048,7 +1078,7 @@ apply = "live"
 [option."openxr.recenter_key"]
 type = "string"
 label = "Recenter key"
-help = "F1 to F24: puts the screen in front of you again, where you look now."
+help = "F1 to F24: puts the screen in front of you again, where you look now. With a display's eye tracking: makes where you sit now the middle."
 level = "basic"
 apply = "live"
 

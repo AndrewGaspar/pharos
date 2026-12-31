@@ -250,6 +250,7 @@ inline void draw_common(ID3D11DeviceContext* self, const char* op, const char* a
     }
     MarkerDraw shifted = markers_begin(self, c);
     if (dumped >= 0) ui_dump_marker(dumped, shifted, markers_last());
+    if (shifted == MarkerDraw::Measure) issue(), shifted = markers_measured(self);
     issue();
     markers_end(self, shifted);
     return;

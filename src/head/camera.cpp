@@ -18,6 +18,8 @@
 #include "head/window.h"
 #include "stereo/geometry.h"
 #include "world/job_tap.h"
+#include "world/npc.h"
+#include "xr/eye_source.h"
 #include "xr/session.h"
 
 namespace aco {
@@ -78,6 +80,23 @@ struct Stats {
 std::mutex g_stats_lock;
 Stats g_stats;
 bool g_active = false;
+
+// The player aims a bow or searches with Senu: the head's movement sideways and up fades out ([head] aim=hold).
+std::atomic<float> g_zoom{1};
+std::atomic<bool> g_aiming{false};
+constexpr uint64_t kAimGap = 250;    // ms without the bow's marks: it is down again
+constexpr float kSenuAway = 18;      // metres from the player to the camera: Senu's (world/npc.cpp uses the same)
+constexpr float kSenuSearch = .8f;   // her search view looks through a lens 0.65 as wide as in flight (a player's log, 30 December)
+
+void look_for_aiming() {
+  const char* why = nullptr;
+  if (config().head.aim == "hold") {
+    const uint64_t bow = g_aim_seen.load(std::memory_order_relaxed);
+    if (bow && GetTickCount64() - bow < kAimGap) why = "a bow is drawn";
+    else if (g_zoom.load(std::memory_order_relaxed) < kSenuSearch && npc_camera_player_distance() > kSenuAway) why = "Senu searches";
+  }
+  if (g_aiming.exchange(why) != (why != nullptr)) ACO_LOG("head: %s", why ? why : "aiming is over: the picture follows the head again");
+}
 
 void skip(const char* why) {
   g_unseen = 0;
@@ -170,6 +189,9 @@ void before(Address owner) {
   s.life_size = c.mode == "life-size";
   s.zoom = std::min(1.f, lens.y / std::tan(kNormalFov / 2));  // aiming and other close-ups
   s.glass = config().stereo_convergence > 0 ? config().stereo_convergence : 4;
+  g_zoom = s.zoom;
+  static head::AimHold hold;
+  s.aside = hold.step(g_aiming.load(std::memory_order_relaxed), xr::seconds());
   const head::Window w = head::look_through(s, lens, eyes);
   g_frame.part = head::part_of(w, lens);
 
@@ -246,6 +268,7 @@ uintptr_t head_camera_original(uintptr_t camera) { return camera == copy() ? g_f
 void head_camera_on_present() {
   const bool want = config().head.mode != "off";
   g_want.store(want);
+  if (want) look_for_aiming();
   if (want && g_active && ++g_unseen == kUnseen) {
     const char* why = g_passed_over.exchange(nullptr);
     skip(why ? why : "no cameras are built");
