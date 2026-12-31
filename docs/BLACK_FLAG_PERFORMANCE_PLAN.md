@@ -1,19 +1,19 @@
 # Black Flag Resynced in 3D: performance research plan
 
-*Written 30 December 2026. Nothing in the "To do" parts has been run.*
+*Written 30 December 2026. Run so far: C1, on 31 December (track C, parked). Nothing else.*
 
 This is a playbook for somebody who knows nothing of the work so far. The mod is **Sternlight** (`d3d12.dll`), which draws the
 game a second time for the right eye. The game then runs at 20 to 41 real frames a second at 3840x2160 on an RTX 5090. The person
-who plays wants more. There are three ways to get it, and this plan covers all of them:
+who plays wants more. There are two ways to get it, and this plan covers both. A third is parked:
 
 - **Track A, settings:** which graphics settings buy frames in 3D, and which don't.
 - **Track B, duplicated work:** what the card does twice although both eyes could share one result. The person suspects that there is a lot
   of it. The measurements below point the same way, but nobody has timed the game's passes yet.
 
-- **Track C, half-width eyes:** each eye is drawn 3840 pixels wide and then squeezed to 1920, because the display gives each eye half its columns. Half of the
-  pixels drawn, upscaled and generated are thrown away.
+- **Track C, half-width eyes, parked:** each eye is drawn 3840 pixels wide and then squeezed to 1920, because the display gives each eye half its columns. The
+  game's own settings can't avoid that (section 6).
 
-Do them in this order: C1 (five minutes), A1 and B1 (one game start each), then decide. **Don't build anything for track B before B1 has numbers.**
+Do them in this order: A1 and B1 (one game start each), then decide. **Don't build anything for track B before B1 has numbers.**
 
 Every number you write down says how it was got: *measured*, *calculated*, *estimated* or *inferred*. That is the rule in all of `docs/`.
 
@@ -31,7 +31,7 @@ Read `CLAUDE.md` first, then `quiver lab brief 66088`. In addition:
    log. Save the logs, start nothing else, and tell the person. Don't reboot the machine.
 5. **Don't change** the Proton build (GE-Proton11-12), the prefix, `PROTON_NO_NTSYNC=1`, the CPU topology or the driver. Other settings would make a new activation likely and the numbers useless.
 6. **A new DLL runs in the game only after** the offline tests: `tools/lab/eyes-test` whole in software, then `GPU=amd` on the laptop, then the
-   load test on the RTX 5090 (`GPU=nvidia tools/lab/eyes-test load`). Tracks A and C1 need no new DLL; B1 does.
+   load test on the RTX 5090 (`GPU=nvidia tools/lab/eyes-test load`). Track A needs no new DLL; B1 does.
 7. **Don't write the running `sternlight.ini` by hand.** The harness replaces it in one move (`push`).
 8. **The repository is public.** No saves, account names, dumps, shader listings, captures or raw logs in it. Pictures of the game are fine if no account name shows.
 9. Pass `--source agent:<your name>` to every `quiver` command. Another session may own an instance: look at `quiver lab list` before `down` or `kill`.
@@ -240,19 +240,19 @@ It was tested offline and on a stand-in, never in this game.
 - Tests in `tools/lab/eyes-test`, with cases that **must fail**: a map drawn with the main camera, a missing copy, copies in the wrong order.
 - It is kept if both eyes look as before, there is no Xid, and a pair is **at least 2 % faster at P2**. Otherwise write down the number and take it out again.
 
-## 6. Track C: half-width eyes
+## 6. Track C: half-width eyes (parked)
 
-The person has decided this for all games: on a display that shows half side by side at 4K, each eye is drawn at **1920x2160**. Origins does it already (`[stereo] eye_size=auto`, [STEREO.md](STEREO.md), "Half width for each eye"). Sternlight doesn't.
+The person wants each eye drawn at **1920x2160** on a display that shows half side by side at 4K. Origins does it. The design, for all games, is in [STEREO.md](STEREO.md), "Half width for each eye".
+It could bring 8 to 11 % more pairs in Black Flag (calculated there from one scene). Frame generation would gain nothing: it works on 1920x2160 for each eye already.
 
-What it could save: at Quality the game would draw 1280x1440 instead of 2560x1440 for each eye, and DLSS and frame generation would handle half the pixels. If time followed the drawn pixels
-as in the two readings from play, that would be about **6 of 47 ms** (calculated from one reading each, so a rough guess), and frame generation should get cheaper on top. Sharpness across the picture must not suffer visibly, since the display shows no more columns anyway.
+**C1, 31 December 2026: the game doesn't do it by its own settings** (*live*, laptop, RTX 5070, lab, the game without our DLL, version 1.0.9, borderless window of 1920x1080, ray tracing and frame generation off, one start):
 
-- **C1, one short start** (nothing to build): does the game's view keep its shape when its picture is 1920x2160 in a window of 3840x2160? Or does it show a tall, narrow slice of the world? The sequence `shape` was written for this (r34, prepared, never run). It takes 3D and frame generation off,
-  goes through menu, world and pause, and writes down every size. The same steps as for r46 apply to its name and its DLL.
-- **If the view follows the window** (wide view, squeezed picture): the game can do it by its own setting. Then try it with 3D on, and compare rate and pictures with today's at P1 and P2.
-- **If it follows the picture** (narrow view): the mod has to correct the projection. Write down what was seen and stop; Origins's way (`src/stereo/eye_width.cpp`) is for Direct3D 11 and can't be copied over as it is.
-- Look at the menus, the map and text in both cases: they are drawn into the same picture and may come out squeezed or blurred.
-- `features/matrix.toml` has a line for this ("does its view follow the window when the picture is 1920x2160?"). Update it with the answer.
+- **It takes only sizes from its own list.** 960x1080 in `ACBlackFlag.ini` had become 1600x900 by the first page. The menu offers 16:9, 16:10, 21:9 and "Custom", which held only 1440x960 on that display.
+- **The view follows the picture, not the window.** At 1440x960 the world filled 1620 of the window's 1920 columns, with black bars beside it. Things kept their proportions, and less was seen to the sides.
+- Mirage behaves differently: it takes its view from the window.
+
+So the mod would have to give the game a size that isn't listed, and widen the projection sideways in every block of both eyes, and the culling with it. That is large work for 8 to 11 %, and it touches everything the second eye rests on.
+**Leave it until tracks A and B are done.** Don't change the game's own code for it.
 
 ## 7. What to hand in
 
@@ -267,4 +267,4 @@ as in the two readings from play, that would be about **6 of 47 ms** (calculated
 5. A commit on a branch. Before you push, search the change for account names, home folders of others, tokens and raw logs.
 6. The lab as you found it: 3D off, game down, `quiver lab down resynced`, the clone's ini and saves back (`finish` does it; check that it says so).
 
-If you run out of time: C1, A1 at P2, and B1 are worth more than everything else together.
+If you run out of time: A1 at P2 and B1 are worth more than everything else together.

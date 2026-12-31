@@ -1016,7 +1016,8 @@ halves are then copied side by side, not squeezed, and frame generation works on
 
 **Whether the game goes along is one short start away.** Mirage did it by accident (live, r36, FANOUS.md "Full side by side needs the one-eye window"): with 1920x1080 in its ini and
 a window 3840 wide it drew 1920 across and took its *view* from the window. That was a fault for full side by side, and is what is wanted here. Whether
-Resynced, a later branch of the engine with the same settings (`FullscreenWidth`, `FullscreenHeight`), does the same is not known. The start: the game alone,
+Resynced, a later branch of the engine with the same settings (`FullscreenWidth`, `FullscreenHeight`), does the same was open until 31 December 2026. **It doesn't** (live, the game alone on the laptop): it replaces a size that isn't on its list, and at 1440x960 in a window of 1920x1080
+its view followed the picture, with black bars at the sides ([BLACK_FLAG_PERFORMANCE_PLAN.md](BLACK_FLAG_PERFORMANCE_PLAN.md), section 6). So way a is parked there. The start as it was planned: the game alone,
 display 3840x2160, 1920x2160 in the clone's ini. To read: the size of the swapchain, the size of the DLSS call, whether a round thing is round after stretching, the HUD.
 
 **What it saves in Resynced.** The game's own *Performance* setting is a ceiling: it draws 1344x756 and lets DLSS write 2688x1512, so it has fewer rendered pixels
@@ -1044,7 +1045,7 @@ The default stays `window` in each game until that game's own lab check of `widt
 
 | Game | There is | Missing | Work | Saves |
 |---|---|---|---|---|
-| Black Flag | buffers and swapchain of our own | does the view follow the window? Copy instead of squeeze | small, if it does | 8 to 11 % more pairs (calculated, one scene) |
+| Black Flag | buffers and swapchain of our own | its view follows the picture, not the window (live): the projection of every block, wider culling, a size that isn't on its list | large, parked | 8 to 11 % more pairs (calculated, one scene) |
 | Origins | `half`, live; `width`, built | the lab check | small | 22 % of the card's time (calculated from four measured sizes) |
 | Odyssey | Origins' renderer | its addresses, then Origins' work; `half` isn't there either | medium, after Origins | probably like Origins, not measured |
 | Valhalla | a doubled swapchain for full width | does its view follow the window? | small or medium | not measured |

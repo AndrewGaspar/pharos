@@ -588,7 +588,7 @@ syndicate = { state = "missing" }
 unity = { state = "missing", with = "syndicate" }
 mirage = { state = "missing", value = 2, effort = 2, note = "Resolution hardly matters there." }
 shadows = { state = "missing" }
-blackflag = { state = "missing", value = 3, effort = 2, todo = "One start of the game alone: does its view follow the window when the picture is 1920x2160?" }
+blackflag = { state = "missing", value = 2, effort = 5, note = "Its view follows the picture, not the window, and it takes only sizes from its own list (live). The mod would have to widen the projection and the culling itself; parked until the performance plan's other tracks are done." }
 
 [[feature]]
 id = "stereo-fsr"
