@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""eyes-map RUN PIXELS [--never | --until FRAME]: judges map.txt of the test program's EYES_MAP: do the icons lie on the land, and does all else stay where the game draws it?
+
+PIXELS: how far each eye's picture is moved for the screen's distance. --never: nothing may ever move. --until FRAME: 3D goes off some time after that frame, and stays off."""
+import argparse, itertools, sys
+
+LAND = [[0, 0, 1, 1, 1, 1], [1, 1], [0, 0], [0, 1, 1, 1, 0], [0], [0]]  # of the program's map: the elements that it reports for each call, and then the one drawn without an indirect call
+MOST = 7  # frames: under a quarter of a second at 30 a second
+
+ap = argparse.ArgumentParser(description=__doc__)
+ap.add_argument("run"), ap.add_argument("pixels", type=int), ap.add_argument("--never", action="store_true"), ap.add_argument("--until", type=int)
+a = ap.parse_args()
+shift = (f"{-a.pixels}", f"{a.pixels - round(2 * a.pixels * 2 / 6000)}")  # the screen 2 m away, the land 6000
+wrong, opened, moved_in = [], [], []
+last_moved = None
+frames = [l.rstrip("\n").split(" |") for l in open(f"{a.run}/map.txt")]
+if len(frames) < 200:
+    wrong.append(f"only {len(frames)} frames")
+for kind, group in itertools.groupby(frames, key=lambda f: f[0].split()[1]):
+    begun = None
+    for n, f in enumerate(group):
+        number = int(f[0].split()[0])
+        calls = [c.split() for c in f[1:]]
+        still = all(set(x.split(":")) == {"0"} for c in calls for x in c)
+        moved = kind == "map" and [len(c) for c in calls] == [len(c) for c in LAND] and all(
+            x == (":".join(shift) if on else "0:0") for c, where in zip(calls, LAND) for x, on in zip(c, where))
+        if moved and not a.never:
+            last_moved = number
+            if begun is None:
+                begun = n
+                opened.append(n)
+        elif not still:
+            wrong.append(f"frame {number}, {kind}: " + " |".join(f[1:]))
+        elif begun is not None and (a.until is None or number <= a.until):
+            wrong.append(f"frame {number}: the icons are back at the screen while the map is open")
+        elif kind == "map" and begun is None and n >= MOST and not a.never and (a.until is None or number <= a.until):
+            wrong.append(f"frame {number}: {n} frames after the map was opened its icons are still at the screen")
+if not a.never and not opened:
+    wrong.append("the icons never moved")
+if a.until is not None and last_moved is not None and last_moved >= 99:
+    wrong.append("3D didn't go off while the map was open")
+print(f"{a.run.rsplit('/', 1)[-1]}: opened after {opened} frames, last moved in frame {last_moved}, {len(wrong)} wrong")
+for w in wrong[:6]:
+    print("  " + w)
+sys.exit(bool(wrong))

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reads what [eyes] interface=N has written down of a game's interface: a folder interface-N with frames.jsonl and buffers/.
 
-Prints the frames, then a line for each call. As a module (importlib, the name has a dash) it gives frames(), vertices() and elements() to try a rule for the
+Prints the frames, then a line for each call; with --draws behind the folder one for each draw too, with its elements and their textures. As a module (importlib, the name has a dash) it gives frames(), vertices() and elements() to try a rule for the
 markers with. The folder holds pieces of the game: it stays out of the repository."""
 import json
 import struct
@@ -43,6 +43,26 @@ class Recording:
             out.append(corners)
         return out
 
+    def textures(self, call):
+        """For each draw the textures of its elements and their masks: {number: [resource, width, height, format, mips]}, or None if the elements weren't known.
+        The resource's number is good for one start of the game only."""
+        rows, masks = self.elements(call), self.elements(call, "masks")
+        out = []
+        for own in call.get("elements", []):
+            if not own or own[-1] >= len(rows):
+                out.append(None)
+                continue
+            numbers = set()
+            for n in own:
+                numbers |= set(rows[n][0][:2])
+                for mask in struct.pack("<2i", *rows[n][1][:2]):
+                    if mask == 255:
+                        break
+                    if mask < len(masks):
+                        numbers.add(masks[mask][4][0])
+            out.append({n: call["textures"][str(n)] for n in sorted(numbers) if str(n) in call["textures"]})
+        return out
+
     def elements(self, call, what="buffer"):
         """The list's rows for each element, or with what="masks" for each mask: five of four whole numbers."""
         rows = call["list"]
@@ -58,11 +78,14 @@ def main():
     print(f"{len(r.frames)} frames, {calls} calls, {sum(f['main'] is None for f in r.frames)} without a camera")
     for f in r.frames:
         for c in f["calls"]:
+            for own, used in zip(c.get("elements", []), r.textures(c)) if "--draws" in sys.argv[2:] else ():
+                print(f"draw of element {' '.join(map(str, own)) or '?'}: {'unknown' if used is None else ' '.join(f'{n}:{t[1]}x{t[2]}' for n, t in used.items())}")
             v = r.vertices(c)
             first = v[0][0] if v and v[0] else {}
             block = c["block"][0] if isinstance(c["block"], list) else "unknown"
             place = first.get("POSITION0", ("unknown",))[0]
-            print(f"call block0 {block:g} x {place} element {first.get('TEXCOORD1', ('?',))[0]} of {len(r.elements(c))}, masks {len(r.elements(c, 'masks'))}, textures {','.join(sorted(c['textures']))}"
+            own = c.get("elements") or [[]]
+            print(f"call block0 {block:g} x {place} element {own[0][0] if own[0] else '?'} of {len(r.elements(c))}, masks {len(r.elements(c, 'masks'))}, textures {','.join(sorted(c['textures']))}"
                   if block != "unknown" else "call block0 unknown")
 
 

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "core/shown_display.h"
+#include "ports/anvil12_map_icons.h"
 #include "ports/anvil12_rows.h"
 
 // The shared base for a rendered second eye in Shadows and Black Flag Resynced (docs/STEREO_PLAN.md, "Design of the
@@ -23,7 +24,7 @@ namespace anvil12::eyes {
 using Microsoft::WRL::ComPtr;
 
 // Copies that can be switched off one at a time, to prove that the test notices: [eyes] off=
-enum Copies : unsigned { reserved = 1, placed = 2, committed = 4, constants = 8, predication = 16, queries = 32, indirect = 64, structures = 128,
+enum Copies : unsigned { reserved = 1, placed = 2, committed = 4, constants = 8, predication = 16, queries = 32, indirect = 64,
                         contents = 256,  // what the left eye has when 3D is switched on
                         fed = 512 };     // buffers that aren't written by a shader, but filled from one that is
 struct Settings {
@@ -48,8 +49,13 @@ struct Settings {
   // rest: what the GPU is to copy of the constants stays as it was; nolist: its list can't be made, so the CPU has to copy; seldom: that in 16 frames of 32. old: lists
   // without a second one never end; rays: ray tracing that begins doesn't stop the right eye's lists.
   // still: what NVIDIA's held-off generator does with the finished picture isn't repeated for the right eye; once: until that was noticed.
+  // trusting: what rays are traced against isn't looked at (anvil12_eyes_boxes.cpp). bare: nor are there barriers of ours around what is built for rays.
   // quads: what the game draws after its HUD's pass isn't noticed. narrow: the room for what runs once has to grow within a list; full: and may not.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads, narrow, full } fault{};
+  // unfilled: calls of the map's interface that go to the card for one eye alone get no draws; leftover: and still hold what was there before; aside: the viewport isn't set back.
+  // few: a recorded frame has room for one block of a kind. whole: the glide's count takes a block for new when any of its rows is; direct: it only sees what the direct queues read;
+  // stale: it judges a row by the last frame's camera until this frame's is known;
+  // lag: a rule that joins later in the frame makes a held block count as up to date.
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads, narrow, full, whole, direct, few, stale, lag, unfilled, leftover, aside, bare, trusting } fault{};
 };
 extern Settings g_set;
 
@@ -144,7 +150,6 @@ struct Res {
   std::atomic<char*> cpu_right{};
   // How it was made, for a copy that is made later.
   Copies kind{};
-  bool structure{};
   Memory* memory{};
   UINT64 at{};
   D3D12_HEAP_PROPERTIES properties{};
@@ -210,7 +215,11 @@ struct Pipeline {
   std::vector<rows::Slot> same;  // where it writes, if that is the same for both eyes in any case
   bool interface_{};     // draws the HUD's elements; for these alone the two below are filled
   std::string layout;    // of its vertices, for the recording
-  UINT element = ~0u;    // the element's number in a vertex of the first buffer: bytes from the start
+  UINT colour{};         // of a vertex of the first buffer: bytes from the start, four of them
+  bool corners{};        // and its place is there, with x and y as the first two numbers; and the shader never asks for the pixel's: fit for a moved viewport
+  UINT element = ~0u;    // the element's number: bytes from the start of a vertex, or of an instance in the second buffer
+  bool element_each{};   // the latter, which goes on after `element_rate` instances (0: never)
+  UINT element_rate{};
 };
 struct Queries {
   ID3D12QueryHeap* left{};
@@ -259,6 +268,7 @@ Root* root_of(ID3D12RootSignature* root);
 Pipeline* pipeline_of(ID3D12PipelineState* pipeline);
 Queries* queries_of(ID3D12QueryHeap* heap);
 bool addresses_in(ID3D12CommandSignature* signature);  // its arguments carry buffer addresses
+bool only_draws(ID3D12CommandSignature* signature);    // its arguments are one draw with indices each, without a gap
 void created_list(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* allocator, ID3D12PipelineState* pipeline, bool open);
 HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear);
 // A copy, or a query's result (no `from`), goes into this resource. Told whether 3D is on or not.
@@ -289,9 +299,10 @@ void block(UINT64 va, const char* what, const Pipeline* pipeline, UINT space, co
 // The interface's vertices, elements and camera for some frames, anvil12_eyes_interface.cpp ([eyes] interface=)
 namespace interface_ {
 struct Bound {  // on a list
-  D3D12_VERTEX_BUFFER_VIEW vertices{};
+  D3D12_VERTEX_BUFFER_VIEW vertices{}, instances{};  // the first two buffers
   D3D12_INDEX_BUFFER_VIEW indices{};
-  D3D12_VIEWPORT viewport{};
+  D3D12_VIEWPORT viewport{};  // the first of
+  UINT viewports{};
   D3D12_RECT scissor{};
   Res* target{};
   DXGI_FORMAT format{};
@@ -321,6 +332,90 @@ void submitted(const std::vector<Item>& items);
 void camera(const float* block, UINT count);
 void frame(UINT width, UINT height);
 }  // namespace interface_
+bool written_by_cpu(Res* r, UINT64 at, UINT64 n, void* to);  // reads that; false: it isn't such a buffer, or not all of it
+
+// The world map's icons on its land, anvil12_eyes_worldmap.cpp ([stereo] markers=)
+namespace worldmap {
+constexpr UINT most_draws = 512, most_runs = 6;  // of a call of the game's; and how many of ours it becomes
+struct Draw {
+  UINT indices, instances, first;
+  INT base;
+  UINT instance;
+};
+struct Call {  // one of the interface, recorded as several of ours
+  ComPtr<ID3D12Resource> buffer;  // `most_runs` times `draws` draws; ours with an odd number are the land's
+  Draw* cpu{};
+  const Pipeline* pipeline{};
+  Descriptors* heap{};
+  UINT64 at{};  // b0/space3 in it, or without a heap its address
+  Res* args{};
+  UINT64 args_at{};
+  UINT draws{};
+  D3D12_VERTEX_BUFFER_VIEW vertices{};
+  D3D12_INDEX_BUFFER_VIEW indices{};
+  float width{}, height{};
+  map_icons::Shift shift{};
+  bool filled{};
+};
+struct Item {  // of a list: a copy into a buffer for vertices or indices, or a call
+  Res* to;
+  UINT64 at;
+  Res* from;
+  UINT64 first, bytes;
+  std::shared_ptr<Call> call;
+};
+void want(bool on);
+bool on();  // cheap
+void copied(std::vector<Item>& items, ID3D12Resource* to, UINT64 at, ID3D12Resource* from, UINT64 first, UINT64 bytes);
+std::shared_ptr<Call> take(std::vector<Item>& items, const interface_::Bound& bound, const Pipeline* pipeline, const Root* root, const std::vector<UINT64>& tables, ID3D12Resource* args, UINT64 args_at,
+                           UINT draws, ID3D12Resource* count);
+void submitted(const std::vector<const std::vector<Item>*>& lists, bool both);
+void frame();
+void forget();
+}  // namespace worldmap
+
+// Whether the right eye may trace against what was built for the left one, anvil12_eyes_boxes.cpp
+namespace boxes {
+enum Why { fine, after, around, unknown };  // a list builds after it has traced; the boxes move with the camera; the CPU didn't write them
+struct Items {                              // of a list
+  struct Copy {
+    ID3D12Resource* to;
+    UINT64 a;
+    Res* from;
+    UINT64 b, n;
+    UINT works;
+  };
+  struct Built {
+    UINT64 to;
+    Res* from;  // where the CPU writes the boxes; null: not known,
+    const char* why;  // for this reason
+    UINT64 at;
+    UINT count;
+  };
+  std::vector<Copy> copies;  // the last 64, in a ring; `from` only if the CPU writes there
+  UINT copied{};             // all of them
+  std::vector<Built> built;
+  UINT works{};  // passes so far that may write anything
+  bool world{};  // draws into the G-buffer, so into the world
+  UINT drawn{};  // that often so far
+  UINT passes{}, repeated{};  // that trace rays, on the game's list and on the right eye's
+};
+void begin(Items& items);
+void copied(Items& items, ID3D12Resource* to, UINT64 a, ID3D12Resource* from, UINT64 b, UINT64 n);
+void built(Items& items, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC& d);
+struct Finding {
+  Why why;
+  const char* detail;  // or null
+  UINT builds{}, compared{};  // if it is fine: how many were looked at, and how many of them were compared and lie at places in the world
+};
+Finding check(const Items& items);       // when it is submitted
+void camera(const camera::Main& main);  // of the last submission, 3D or not: what moves is measured by it
+void traced(UINT passes, UINT repeated);  // that the card has got now, of the game's lists and of the right eye's
+void report(unsigned frame);             // to the log, every `report` frames
+void drew(unsigned frame, UINT calls);  // into the G-buffer
+UINT drawn(unsigned frame);             // in the frame before this one
+void forget();
+}  // namespace boxes
 
 // What NVIDIA's library records on a list, and the objects it makes meanwhile, is its own: nothing of it is repeated or gets a copy.
 extern thread_local int t_alone;
@@ -334,6 +429,7 @@ class Alone {
 };
 ID3D12GraphicsCommandList* second_of(ID3D12GraphicsCommandList* list);  // nullptr: none, or the right eye's lists aren't submitted now
 void sends(ID3D12GraphicsCommandList* list, const std::shared_ptr<std::atomic<bool>>& sent);  // set when its second list is submitted
+void upscales(ID3D12GraphicsCommandList* list);  // DLSS is recorded on it now, for the glide's count
 void sends_turn(ID3D12GraphicsCommandList* list, const std::shared_ptr<std::atomic<bool>>& sent);  // when it is, with its second one or without
 camera::Main main_camera();   // of the last submission
 unsigned moves_changed();      // how often distance or groups have changed
@@ -345,6 +441,11 @@ void follow();          // after the first device, before the game looks for NGX
 UINT64 needed();         // bytes, about: a second feature for each of the game's
 const char* trouble();  // why the right eye has none though the left one's draws; nullptr: all is well
 void give_back();       // with the gate closed and the GPU idle
+struct Moved {
+  int by;      // whole pixels, the left eye's picture to the left and the right one's to the right
+  UINT width;  // of the picture
+};
+Moved moved();  // as recorded last
 // NVIDIA's calls themselves, past those that are followed. `limits` may be missing.
 struct Calls {
   NVSDK_NGX_Result (*create)(ID3D12GraphicsCommandList*, NVSDK_NGX_Feature, NVSDK_NGX_Parameter*, NVSDK_NGX_Handle**);
@@ -543,6 +644,10 @@ void submitted(ID3D12CommandQueue* queue, UINT without_second);
 void motion_blurred();   // the game's motion blur is recorded, once a frame
 unsigned last_blurred();  // the frame; ~0u: never
 void rays_traced();      // the game builds what it traces rays against, or traces them
+bool rays_lately();      // it did
+// The right eye would see something wrong: 3D goes off, from this submission on, or doesn't come on. drawn: boxes::drawn, by which a load is told from the world.
+void rays_unfit(const boxes::Finding& found, UINT drawn);
+void rays_fit(const boxes::Finding& found);  // what was built now is right for both eyes
 bool rays_kept_out();    // it did lately, or its settings say that it will, and tracing=0
 void other_code_drew();  // DLSS on NVIDIA cards records past the list's own methods
 void forget_blocks();
@@ -551,8 +656,38 @@ bool switched_on();
 namespace comfort {  // less 3D in close-ups and with long lenses: anvil12_eyes_comfort.cpp
 void want(double percent);  // stereo.max_crossed
 void look(ID3D12GraphicsCommandList* left, const NVSDK_NGX_Parameter* params, bool reset);
+bool seen(std::vector<float>& depth);  // 1080 places all over the picture, as the depth picture has them, some frames old; false: none yet
 double limited(double wanted, bool in_use, const std::function<bool()>& idle);
+UINT64 newest_look();  // the newest whose list was sent; 0: none
+// Metres, for each part of the picture: so much of it is nearer. That look's list has run; false: its place has been used again.
+bool nearest_at(UINT64 look, const camera::Main& camera, const double (&parts)[3], double (&metres)[3]);
 }  // namespace comfort
+namespace glide {  // counts what a glide of the distance in play would meet, [eyes] glide_count=: anvil12_eyes_glide.cpp
+constexpr int queues = 4;
+void start(unsigned every);  // frames for each word in the log; 0: off. Once
+bool counts();               // cheap
+int begins(ID3D12CommandQueue* queue);  // a submission on it, with its order_of() held until sent(). Its number below, or -1
+UINT64 value(int queue);     // what this submission signals
+void sent(ID3D12CommandQueue* queue);
+void done(UINT64 (&until)[queues]);
+void gone(ID3D12CommandQueue* queue);
+void met(const Pipeline* by, UINT size, bool held, unsigned run, unsigned& step);  // a block with moved rows, at its first use in a frame
+void written(unsigned& step);
+struct Row {
+  const rows::Rule* rule;
+  UINT row;
+  enum Whose : UINT8 { now, before, part, none, early } whose;  // part: of a matrix that starts at a row before it; none: the camera isn't found there; early: not judged,
+};                                                              // as this frame's camera wasn't known yet
+bool judges(const camera::Main& camera);  // whose camera a row holds: only in some frames, and only while the two stand clearly apart
+void judge(const std::vector<const rows::Rule*>& rules, const std::vector<camera::Field>& fields, UINT size, std::vector<Row>& rows);
+void judged(const std::vector<Row>& rows);
+void early();                  // a block with moved rows was written before this frame's camera was known
+void camera_again();           // the main camera changed a second time within a frame
+void joined(bool same_frame);  // a rule came to a block that had been used already, and moved more of its rows
+void took(LONGLONG ticks);     // the count itself
+void upscaled(unsigned recorded_in);  // DLSS for both eyes is submitted
+void frame();
+}  // namespace glide
 double convergence();  // metres to the screen; 0: the eyes look in parallel, and the horizon lies on it
 void read_settings(bool first);
 void watch(ID3D12Object* object, void (*gone)(void*), void* record);  // when the object ends

@@ -1,12 +1,12 @@
 # Sternlight, for Black Flag Resynced. The options it shares with other ports are in catalogue.toml, whose header explains
 # this file.
 #
-# NOT INSTALLED ANYWHERE YET: nobody has seen this page or the mod outside the lab. docs/STEREO_PLAN.md, "The mod Sternlight",
+# Shipped to rayblaster since 0.1.0-dev.7 (docs/PORTS.md). docs/STEREO_PLAN.md, "The mod Sternlight",
 # says what has been seen of each part.
 
 surface = "sternlight"
 title = "Sternlight"
-has = ["fg.enabled", "fg.count", "fg.count_min", "fg.count_max", "fg.target_hz", "stereo.mode", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap", "stereo.show"]
+has = ["fg.enabled", "fg.count", "fg.count_min", "fg.count_max", "fg.target_hz", "stereo.mode", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.markers", "stereo.swap", "stereo.show"]
 
 [words]
 game = "Black Flag Resynced"
@@ -32,9 +32,12 @@ options = ["startup.width", "startup.height", "startup.ray_tracing", "startup.fr
 [[preset]]
 id = "odyssey-3d"
 label = "Odyssey 3D"
-help = "3D at 3840×2160 (1920×2160 for each eye), with the game's ray tracing and Frame Generation off. 3D then stays on for every start with this profile: before you play on an ordinary monitor, set Stereo 3D to Off. DLSS stays as you set it in the game."
+help = "3D at 3840×2160 (1920×2160 for each eye), with the game's ray tracing and Frame Generation off. Ray tracing stays on if you switch it on in the game afterwards. 3D then stays on for every start with this profile: before you play on an ordinary monitor, set Stereo 3D to Off. DLSS stays as you set it in the game."
 # Not `auto`: Quiver gives the game's Steam copy no QUIVER_DISPLAY_*, and without that `auto` stays flat and says nothing.
 # Quiver's "Play on" for Steam games (its update of 29 December 2026) sets 3D for one start by itself, but none of the other four.
+# The values are saved once, when the preset is chosen. Before each start, and after each session, Quiver first takes over what the game's own menu has changed
+# in ACBlackFlag.ini since Quiver wrote it (`import_external`; last writer wins), so ray tracing switched on in the game isn't switched off again. Read in
+# Quiver's code (601ff55b) and its tests, 30 December 2026; not tried with this game.
 set = { "stereo.mode" = "sbs", "startup.width" = 3840, "startup.height" = 2160, "startup.ray_tracing" = "0", "startup.frame_generation" = "0" }
 
 # ---------------------------------------------------------------- what differs in Black Flag Resynced
@@ -57,12 +60,17 @@ shipped = "6"
 [option."stereo.mode"]
 why = "The mod does nothing at all in a start without 3D, so 3D can't come on later. The game has settings that 3D doesn't work with yet. Its `sbs` always packs both eyes at half width, so it is Quiver's `hsbs` too"
 stereo = { auto = "auto", sbs = "sbs", off = "off", hsbs = "sbs" }
-note = "Needs the game's ray tracing off, and keeps its Frame Generation off."
+note = "Keeps the game's own Frame Generation off."
 apply = "restart"
 
 [option."stereo.convergence"]
 why = "The pictures are shifted right after DLSS, which keeps the HUD at the screen"
 note = "Works while the game uses DLSS."
+
+[option."stereo.markers"]
+why = "Only the world map's icons so far, and only once the map has been moved. Markers in the world still stand at the screen"
+help = "On the map, icons and place names lie on the land as soon as you move the map; until then they stay at the screen. Icons in the world, such as those over people's heads, always stand at the screen."
+note = "If you switch it on while the map is open, open the map again."
 
 # ---------------------------------------------------------------- this game only
 
@@ -99,7 +107,7 @@ section = "Feature"
 key = "gi_mode"
 type = "enum"
 label = "Ray tracing at startup"
-help = "Ray Tracing in the game's menu (ACBlackFlag.ini gi_mode). 3D needs it off for now."
+help = "Ray Tracing in the game's menu (ACBlackFlag.ini gi_mode). It works in 3D too, but costs frames. If 3D stays off after Fast Travel, set Stereo 3D to Off, wait two seconds, and set it back."
 values = [{ value = "0", label = "Off" }, { value = "1", label = "Standard" }, { value = "2", label = "Extended" }]
 apply = "restart"
 

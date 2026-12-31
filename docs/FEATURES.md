@@ -112,7 +112,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | **yes** | built | built | lab | lab | built | no | no |
 | Each eye drawn at the width the display shows | lab | no | no | no | no | no | no | no |
 | 3D with FSR | lab | built | built | built | built | no | no | no |
-| Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | no |
+| Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | built |
 | Enemy labels stay together, and HUD text stays flat | lab | lab | ? | no | no | no | no | no |
 | Mouse cursor at depth | lab | lab | lab | no | no | no | no | no |
 | First-person bow aims with one eye | lab | ? | lab | n/a | n/a | ? | ? | ? |
@@ -868,11 +868,11 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Black Flag Resynced (Sternlight)
 
-2 **yes**, 2 lab, 1 built, 2 game, 12 on paper, 35 no, 2 n/a, 13 ?.
+2 **yes**, 2 lab, 2 built, 2 game, 12 on paper, 34 no, 2 n/a, 13 ?.
 
-**Missing:** DLSS 5 neural rendering; DLSS model choice; HDR in 3D; Full or half width, and 3D streams; Each eye drawn at the width the display shows; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Camera distance; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+**Missing:** DLSS 5 neural rendering; DLSS model choice; HDR in 3D; Full or half width, and 3D streams; Each eye drawn at the width the display shows; 3D with FSR; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Camera distance; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
 
-**Built, not checked:** Skip intro videos.
+**Built, not checked:** Markers and crosshair at their target's depth; Skip intro videos.
 
 **Unknown:** Quality modes and render scale during play; Clean moving people and vehicles; Sharp textures at low render scales; Fire and smoke at full detail; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; HDR in a Quiver stream; First-person bow aims with one eye; Cinematics without black bars; Any resolution and refresh rate; Learn More pages drawn for the phone; Faster title screen.
 
@@ -913,11 +913,11 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | on paper | Names only; which sliders it shows is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`HDRExposure` are names in the executable" |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | **yes** | Shipped to rayblaster on 2026-12-29, off by default, and played from Steam on an Odyssey 3D (0.1.0-dev.8, 39 minutes, no driver error). Open faults from that session are in PORTS.md: icons, close-ups in play, flat moments while the lens changes. Birds have their depth since dev.9 (live, r29). Objects torn to scraps in the right eye after a while (live, r25, r29, r33) are cured since dev.14 (share=streaming: up to 198 pieces apart without it, 0 with it; live, r35, r36). Plants missing there: a cure is on since dev.14 (share=plants), right in both eyes in r36, not proven. Close-ups are limited at cuts since dev.14 (stereo.max_crossed), not yet seen at work. Near things smeared there by the motion blur: a cure is built (the group blur), off by default; one pair in the game (r35) proves nothing. A large shadow stood in the right eye only for about 10 seconds with all cures off (live, r35), cause not proven. The right eye is 6 to 8 % brighter for moments (live, 4 of 101 pairs, r29 and r33), because each eye sets its own exposure: probably found from the shaders, cure in dev.13 (share=exposure), off by default; it ran in the game (r35) with both eyes' exposure equal. The lab build draws both eyes at 0.065 m, each with its own DLSS, in photo mode and in the running game (live, RTX 5090, 2026-12-29): 62 pairs a second at 1080p, and at 3840x2160 half side by side 56 with DLSS Performance and 51 with Quality. The jagged edges are gone; rain and debris have depth. In the running game some white splashes are in one eye only: the cause is very probably found, and a cure is built ([eyes] share=splashes), off by default; it ran in the game for 22 seconds (r26) and evened out the splashes there, with code that could mix up two hand-overs in one list, corrected in dev.12. Menus, three loads and Quit to Desktop work in 3D (r23), but for a moment of the loading screen Edward is half dark in the right eye. Not tested in 3D: map, cutscenes, the monitor itself, a long run. Refusing ray tracing and keeping the game's frame generation off are tested with stand-ins only. | [PORTS.md](PORTS.md) "first version a person has played"; [STEREO_PLAN.md](STEREO_PLAN.md) "What r20 to r22 showed", "What r23 showed", "What r24 showed"; r16, r19 to r27, r29, r33, r35, r36 |
+| Stereo 3D | **yes** | Shipped to rayblaster on 2026-12-29, off by default, and played from Steam on an Odyssey 3D (0.1.0-dev.8, 39 minutes, no driver error). Open faults from that session are in PORTS.md: icons, close-ups in play, flat moments while the lens changes. Birds have their depth since dev.9 (live, r29). Objects torn to scraps in the right eye after a while (live, r25, r29, r33) are cured since dev.14 (share=streaming: up to 198 pieces apart without it, 0 with it; live, r35, r36). Plants missing there: a cure is on since dev.14 (share=plants), right in both eyes in r36, not proven. Close-ups are limited at cuts since dev.14 (stereo.max_crossed), not yet seen at work. Near things smeared there by the motion blur: cured by the group blur as far as one flight's pairs reach (live, r37: 19 of 76 near places softer without it, 0 of 129 with it); on by default since dev.15. A large shadow stood in the right eye only for about 10 seconds with all cures off (live, r35), cause not proven. The right eye is 6 to 8 % brighter for moments (live, 4 of 101 pairs, r29 and r33), because each eye sets its own exposure: probably found from the shaders, cure in dev.13 (share=exposure), off by default; it ran in the game (r35) with both eyes' exposure equal. The lab build draws both eyes at 0.065 m, each with its own DLSS, in photo mode and in the running game (live, RTX 5090, 2026-12-29): 62 pairs a second at 1080p, and at 3840x2160 half side by side 56 with DLSS Performance and 51 with Quality. The jagged edges are gone; rain and debris have depth. In the running game some white splashes are in one eye only: the cause is very probably found, and a cure is built ([eyes] share=splashes), off by default; it ran in the game for 22 seconds (r26) and evened out the splashes there, with code that could mix up two hand-overs in one list, corrected in dev.12. Menus, three loads and Quit to Desktop work in 3D (r23), but for a moment of the loading screen Edward is half dark in the right eye. Not tested in 3D: map, cutscenes, the monitor itself, a long run. Refusing ray tracing and keeping the game's frame generation off are tested with stand-ins only. 3D with ray tracing is built for the lab ([eyes] tracing=1) and tested in software and on the AMD card, never run in the game: 3D goes off by itself where the second eye would see wrong light, in one of three cases only after the camera has moved. | [PORTS.md](PORTS.md) "first version a person has played"; [STEREO_PLAN.md](STEREO_PLAN.md) "What r20 to r22 showed", "What r23 showed", "What r24 showed"; r16, r19 to r27, r29, r33, r35, r36, r37 |
 | Full or half width, and 3D streams | no |  |  |
 | Each eye drawn at the width the display shows | no |  |  |
 | 3D with FSR | no |  |  |
-| Markers and crosshair at their target's depth | no |  |  |
+| Markers and crosshair at their target's depth | built | The world map only: its icons, the ring and the box beside it lie on the land (stereo.markers, on by default since dev.15) as soon as the map is moved (live, r43: icons, ring, names and land all 38 of 3840 pixels between the eyes), but until then they stay at the screen (live, r40 and r43), because the map's camera isn't recognised while it looks straight down. Zooming not seen yet. Markers in the world and icons over people's heads still stand at the screen. | [STEREO_PLAN.md](STEREO_PLAN.md) "Design: the land's icons go through a moved viewport" |
 | Enemy labels stay together, and HUD text stays flat | no |  |  |
 | Mouse cursor at depth | no |  |  |
 | First-person bow aims with one eye | ? |  |  |
@@ -1028,7 +1028,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find out: HDR in a Quiver stream | Mirage | 3 | 1 | 5 | nobody |  |
 | Find out: Highlights, paper white and HUD brightness | Mirage | 3 | 1 | 5 | nobody |  |
 | Add: Longer draw distance | Shadows | 4 | 4 | 4 | nobody | a mod that loads in the game |
-| Add: Markers and crosshair at their target's depth | Black Flag Resynced | 4 | 4 | 4 | nobody |  |
+| Recognise the map's camera when it looks straight down, and see it in the game; then markers in the world and icons over heads | Black Flag Resynced | 4 | 4 | 4 | nobody |  |
 | Add: Full or half width, and 3D streams | Black Flag Resynced | 3 | 2 | 4 | nobody |  |
 | Add: Steam Deck presets | Mirage | 3 | 2 | 4 | nobody |  |
 | Add: Steam Deck presets | Shadows, Black Flag Resynced | 3 | 2 | 4 | nobody | a mod that loads in the game |
@@ -1070,6 +1070,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: DLSS model choice | Black Flag Resynced | 2 | 2 | 2 | nobody |  |
 | Add: DLSS model choice | Shadows | 2 | 2 | 2 | nobody | a mod that loads in the game |
 | Add: Each eye drawn at the width the display shows | Mirage | 2 | 2 | 2 | nobody |  |
+| Add: Enemy labels stay together, and HUD text stays flat | Black Flag Resynced | 2 | 2 | 2 | nobody |  |
 | Add: Bigger crowds | Black Flag Resynced | 3 | 5 | 1 | nobody |  |
 | Add: Bigger crowds | Shadows | 3 | 5 | 1 | nobody | a mod that loads in the game |
 | Add: Touch controls that follow the game | Black Flag Resynced | 3 | 5 | 1 | a decision |  |
@@ -1194,4 +1195,4 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: 3D startup artwork | Syndicate, Unity | 1 | 2 | 0 | the person's eyes |  |
 | Add: Bigger crowds | Unity | 2 | 5 | -1 | nobody |  |
 
-80 more gaps wait for a feature they build on (for example, every phone screen needs the phone controls first, and most 3D details need 3D).
+79 more gaps wait for a feature they build on (for example, every phone screen needs the phone controls first, and most 3D details need 3D).

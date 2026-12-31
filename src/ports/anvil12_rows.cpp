@@ -23,7 +23,7 @@ namespace {
 std::deque<Rule> g_rules;
 std::vector<const Rule*> g_any, g_unnamed;  // for every pipeline, and for those whose shaders have no name
 std::unordered_map<std::string, std::vector<const Rule*>> g_by_digest, g_by_targets;
-std::unordered_set<std::string> g_known, g_blur, g_compose, g_interface;
+std::unordered_set<std::string> g_known, g_blur, g_compose, g_interface, g_land;
 std::unordered_map<std::string, Once> g_once;
 std::unordered_map<std::string, std::vector<Slot>> g_same;
 
@@ -48,7 +48,7 @@ std::vector<std::string> split(const std::string& text) {
 }
 
 bool spans(const std::string& text, Rule& rule) {
-  // 7,166-197,23+45,c0,r22-85
+  // 7,166-197,23+45,c0,r22-85,p0-1023
   std::istringstream parts(text);
   for (std::string part; std::getline(parts, part, ',');) {
     unsigned a{}, b{};
@@ -57,9 +57,9 @@ bool spans(const std::string& text, Rule& rule) {
       rule.clips.push_back(a);
       continue;
     }
-    const bool relative = part.starts_with('r');
-    auto& out = relative ? rule.relatives : rule.spans;
-    const int n = sscanf(part.c_str() + relative, "%u%c%u%c", &a, &sign, &b, &rest);
+    const bool relative = part.starts_with('r'), place = part.starts_with('p');
+    auto& out = relative ? rule.relatives : place ? rule.places : rule.spans;
+    const int n = sscanf(part.c_str() + (relative || place), "%u%c%u%c", &a, &sign, &b, &rest);
     if (n == 1)
       out.push_back({a, a, 1});
     else if (n == 3 && sign == '-' && b >= a)
@@ -69,7 +69,7 @@ bool spans(const std::string& text, Rule& rule) {
     else
       return false;
   }
-  return !rule.spans.empty() || !rule.clips.empty() || !rule.relatives.empty();
+  return !rule.spans.empty() || !rule.clips.empty() || !rule.relatives.empty() || !rule.places.empty();
 }
 std::vector<std::string> digests_in(const Pipeline& p) {
   std::vector<std::string> digests;
@@ -104,6 +104,7 @@ void read() {
       if (list == "motionblur") g_blur.insert(key);
       if (list == "compose") g_compose.insert(key);
       if (list == "interface") g_interface.insert(key);
+      if (list == "land") g_land.insert(key);
       if (std::string where; (list == "particles" || list == "plants" || list == "streaming" || list == "exposure" || list == "same") && words >> where) {
         std::vector<Slot> slots;
         for (const auto& s : split(where)) {
@@ -150,9 +151,10 @@ static bool among(const std::vector<Rule::Span>& spans, UINT row) {
 }
 bool Rule::allows(UINT row) const { return among(spans, row); }
 bool Rule::relative(UINT row) const { return among(relatives, row); }
+bool Rule::place(UINT row) const { return among(places, row); }
 bool Rule::moves(const camera::Field& f) const {
   const UINT row = f.at / 4;
-  return f.kind == camera::Kind::clip ? clip(row) : f.kind == camera::Kind::relative ? relative(row) : allows(row);
+  return f.kind == camera::Kind::clip ? clip(row) : f.kind == camera::Kind::relative ? relative(row) : f.kind == camera::Kind::places ? place(row) : allows(row);
 }
 bool Rule::clip(UINT row) const { return std::find(clips.begin(), clips.end(), row) != clips.end(); }
 bool Rule::ranges_over(UINT row, UINT count) const {
@@ -183,6 +185,10 @@ bool composes(const std::vector<std::string>& digests) {
 bool draws_interface(const std::vector<std::string>& digests) {
   load();
   return std::any_of(digests.begin(), digests.end(), [](const auto& d) { return g_interface.contains(d); });
+}
+bool on_the_land(const std::vector<std::string>& digests) {
+  load();
+  return std::any_of(digests.begin(), digests.end(), [](const auto& d) { return g_land.contains(d); });
 }
 bool named(const std::vector<std::string>& digests) {
   load();
