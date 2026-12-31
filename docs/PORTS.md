@@ -13,14 +13,13 @@ Sternlight 0.1.0-dev.15-rt, **made on 2026-12-30, not shipped: only for the case
 Sternlight 0.1.0-dev.15 (40e70ba2456f; its log still says dev.13), **made on 2026-12-30, not shipped yet.** New since dev.14:
 
 - **Near things in the right eye** are no longer smeared by the game's motion blur (group `blur`, on). *Live, r37* (RTX 5090): 19 of 76 near places were softer in the right eye without it, 0 of 129 with it.
-- **The world map's icons,** its ring and the box beside it lie on the land instead of at the screen (`markers=1`, on). *Live, r43:* icons, ring, names and land have the same 38 of 3840 pixels between the eyes, standing and moving. The zoom hasn't been seen. *Open:* by the code the icons jump to the screen for up to three frames as a zoom begins.
 - **Ray tracing in 3D** is built in and switched off (`[eyes] tracing` isn't set): with the game's ray tracing on, 3D stays off and says so, as before.
 - Torn objects and plants (`share=streaming,plants`) and the limit for close-ups (`max_crossed=3`) as in dev.14. The limit has now been seen at work: in the first cutscene two shots got 25 and 20 mm between the eyes instead of 65 (*live, r37*).
 
-*Tested:* the whole picture test passed with this DLL in software (412 cases) and on AMD (RADV, 323 cases), the load test in software. **This DLL hasn't run in the game or on an NVIDIA card yet.** The runs named above had its sister build `6da5a37c`, with the same code but for the parts for ray tracing.
+*Tested:* the whole picture test passed with this DLL in software (412 cases) and on AMD (RADV, 323 cases), and the load test on the RTX 5090 (submissions 0.90 ms longer with eight threads, own limit 1.10). In the game this DLL ran for 4 minutes with these settings, ray tracing off, plus `markers=1` (*live, r40,* RTX 5090): no driver error, and the exit was clean. Run r37 above had its sister build `6da5a37c`, with the same code but for the parts for ray tracing.
 The finished package with these settings hasn't gone through the test program.
 
-*Known limits:* icons over people and at quests stand at the screen's depth. Near things in shots with play's lens aren't limited: an arm came 5.3 to 5.8 % of the width out in the first cutscene (r37), and one 6.3 % in play (r36). Some white splashes are in one eye only. The light of the ship's stern lanterns is open.
+*Known limits:* icons over people and at quests, and the world map's icons, stand at the screen's depth. The cure for the map is built but left out: in r40 (*live*) it didn't act on the map as it opens. Near things in shots with play's lens aren't limited: an arm came 5.3 to 5.8 % of the width out in the first cutscene (r37), and one 6.3 % in play (r36). Some white splashes are in one eye only. The light of the ship's stern lanterns is open.
 
 Sternlight 0.1.0-dev.14 (4a3781b1efff, the same DLL as dev.13; its log still says dev.13), shipped to rayblaster on 2026-12-30 at 09:51 (not to the laptop nor the Deck). New since dev.9, with these settings on:
 

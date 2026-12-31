@@ -6,7 +6,7 @@
 
 surface = "sternlight"
 title = "Sternlight"
-has = ["fg.enabled", "fg.count", "fg.count_min", "fg.count_max", "fg.target_hz", "stereo.mode", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.markers", "stereo.swap", "stereo.show"]
+has = ["fg.enabled", "fg.count", "fg.count_min", "fg.count_max", "fg.target_hz", "stereo.mode", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap", "stereo.show"]
 
 [words]
 game = "Black Flag Resynced"
@@ -66,11 +66,6 @@ apply = "restart"
 [option."stereo.convergence"]
 why = "The pictures are shifted right after DLSS, which keeps the HUD at the screen"
 note = "Works while the game uses DLSS."
-
-[option."stereo.markers"]
-why = "Only the world map's icons so far. Markers in the world still stand at the screen"
-help = "Only covers the world map for now: its icons lie on the land. Icons in the world, such as those over people's heads, still stand at the screen."
-note = "If you switch it on while the map is open, open the map again."
 
 # ---------------------------------------------------------------- this game only
 
