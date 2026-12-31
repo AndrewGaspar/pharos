@@ -288,11 +288,12 @@ Config load() {
   }
 #ifdef PHAROS_NEURAL
   c.neural.enabled = read_switch(L"enabled", false, L"neural");
-  c.neural.preset = int(read_float(L"preset", 2, L"neural"));
-  c.neural.style = std::clamp(int(read_float(L"style", 0, L"neural")), 0, 2);
-  c.neural.intensity = read_float(L"intensity", 1.0f, L"neural");
-  c.neural.tone = read_float(L"tone", 0.3f, L"neural");
-  c.neural.structure = read_float(L"structure", 0.7f, L"neural");
+  c.neural.preset = int(read_float(L"preset", 1, L"neural"));
+  c.neural.style = std::clamp(int(read_float(L"style", 1, L"neural")), 0, 2);
+  c.neural.intensity = std::clamp(read_float(L"intensity", 1.0f, L"neural"), 0.0f, 2.0f);
+  c.neural.toggle_key = read_str(L"toggle_key", "F7", L"neural");
+  c.neural.tone = std::clamp(read_float(L"tone", 1.0f, L"neural"), 0.0f, 2.0f);
+  c.neural.structure = std::clamp(read_float(L"structure", 1.0f, L"neural"), 0.0f, 2.0f);
   c.neural.auto_mask = read_switch(L"auto_mask", true, L"neural");
   c.neural.skin = read_float(L"skin", 0.5f, L"neural");
   const std::string feed = read_str(L"feed", "bytes", L"neural");

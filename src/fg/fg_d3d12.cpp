@@ -2286,6 +2286,10 @@ bool fg12_supported(uint32_t vendor) {
 }
 
 #ifdef PHAROS_NEURAL
+void fg12_start_device(IDXGISwapChain* sc) {
+  static int presents = 0;  // as for generated frames: not among the game's own first steps
+  if (P.init_state == 0 && ++presents >= 300) start_fg_device(sc);
+}
 int fg12_device(ID3D12Device** out) {
   const int state = P.init_state;
   if (state == 2 && S.fsr) return 3;  // FSR generates on Direct3D 11

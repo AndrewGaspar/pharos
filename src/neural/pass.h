@@ -1,7 +1,7 @@
 #pragma once
-// DLSS 5 on the finished picture of the upscaler, before the HUD is drawn over it. An experiment: only in builds with -DPHAROS_NEURAL=ON, which no
-// package is made with, only in the Quiver lab, and only with [neural] enabled=1. It runs on frame generation's Direct3D 12 device (neural/bridge.h), so
-// [fg] mode=d3d12 is needed; generated frames themselves may be off. docs/DLSS5.md
+// DLSS 5 on the finished picture of the upscaler, before the HUD is drawn over it. An experiment: only in builds with -DPHAROS_NEURAL=ON, which only the
+// test version is made with (scripts/package-dlss5), and only with [neural] enabled=1, or after its key. It runs on frame generation's Direct3D 12 device
+// (neural/bridge.h) and starts that one itself if [fg] mode doesn't; no frames are generated for it. docs/DLSS5.md
 #include <d3d11.h>
 #include <dxgi.h>
 

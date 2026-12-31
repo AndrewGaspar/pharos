@@ -212,11 +212,14 @@ So Pharos keeps `feed=bytes`, `history=1`, `depth=1`. For a still picture the de
 ### The bridge
 
 **In Pharos**, `src/neural/pass.cpp` puts DLSS 5 behind super resolution, before the HUD. It is only in builds with
-`-DPHAROS_NEURAL=ON`, which `scripts/package` refuses; it works only in the lab, and only with `[neural] enabled=1`.
-`tools/lab/neural-mod` makes the folder for the lab, outside the repository.
+`-DPHAROS_NEURAL=ON`, which `scripts/package` refuses, and only with `[neural] enabled=1` or after its key (F7).
+
+**The test version** is a package of its own: `scripts/package-dlss5 FOLDER [NVIDIA's library]` builds it with the release defaults, DLSS 5
+on, and a page of options (`dist/options/test/dlss5.toml`) that no other package has. The library is neither fetched nor committed: the
+script takes a copy you have, checks its hash and refuses a folder inside the repository. Without the library DLSS 5 stays off.
 
 `src/neural/bridge.cpp` copies picture, depth and motion into textures shared with the Direct3D 12 device of frame generation
-(so it needs `[fg] mode=d3d12` on an NVIDIA card; generated frames may be off), runs DLSS 5 on a queue of its own, and
+(on an NVIDIA card; with `[fg] mode=off` the pass starts that device itself, and nothing is generated), runs DLSS 5 on a queue of its own, and
 Direct3D 11 waits on the GPU for the result, which it needs in the same frame.
 
 - **3D**: each eye has its own feature, and so its own history, and pays the full time.

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# The separate test version of Pharos with DLSS 5 in it (docs/DLSS5.md), with the release defaults:
+#   scripts/package-dlss5 FOLDER [NVIDIA's nvngx_dlssnr.dll]
+# Not a release. NVIDIA's library is never fetched or committed: without the second argument the folder has none and DLSS 5 stays off.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd) to=$(realpath -m "${1:?which folder?}") library=${2:-}
+[[ ! -e $to ]] || { echo "FAILED: $to is there already" >&2; exit 1; }
+if [[ $library ]]; then
+  case $to/ in "$root"/*|"$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")"/*) echo "FAILED: NVIDIA's library doesn't go into the repository" >&2; exit 1;; esac
+  [[ $(sha256sum < "$library") == "2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f  -" ]] || { echo "FAILED: $library isn't the one we checked" >&2; exit 1; }
+fi
+nice cmake -S "$root" -B "$root/build/neural" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$root/cmake/mingw-w64.cmake" -DPHAROS_NEURAL=ON > /dev/null
+nice ninja -C "$root/build/neural" -j "${JOBS:-4}" aco_d3d11 | tail -1
+mkdir -p "$to"
+sdk=$root/third_party/DLSS-310.9.16/lib/Windows_x86_64/rel
+cp "$root/build/neural/d3d11.dll" "$sdk/nvngx_dlss.dll" "$sdk/nvngx_dlssg.dll" "$root/dist/pharos.ini" "$to/"
+[[ ! $library ]] || cp "$library" "$to/nvngx_dlssnr.dll"
+"$root/scripts/options" pharos --release "$to/pharos.ini"
+{ "$root/scripts/options" pharos; cat "$root/dist/options/test/dlss5.toml"; } > "$to/quiver-options.toml"
+cat >> "$to/pharos.ini" <<'I'
+
+; DLSS 5, only in this test version
+[neural]
+enabled=1
+; F1..F24 or none: on and off while you play
+toggle_key=F7
+; NVIDIA's model: 0 A, 1 B, 2 C
+style=1
+; 0 to 2
+intensity=1
+structure=1
+tone=1
+; 1 the full network, 2 the lighter one
+preset=1
+I
+echo "$to: $(ls "$to" | tr '\n' ' ')"

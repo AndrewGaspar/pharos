@@ -178,8 +178,8 @@ function(add_stereo_splash target bitmap)
   target_sources(${target} PRIVATE src/core/startup_splash.cpp "${resource}")
 endfunction()
 add_stereo_splash(aco_d3d11 src/core/art/origins_splash_stereo.bmp)
-# DLSS 5 behind Pharos's upscaler (docs/DLSS5.md): an experiment for the lab. scripts/package refuses a build that has it.
-option(PHAROS_NEURAL "Lab experiment: DLSS 5 in Pharos; never in a package" OFF)
+# DLSS 5 behind Pharos's upscaler (docs/DLSS5.md): an experiment. scripts/package refuses a build that has it; scripts/package-dlss5 makes the test version.
+option(PHAROS_NEURAL "Experiment: DLSS 5 in Pharos; only in the test version" OFF)
 if(PHAROS_NEURAL)
   target_sources(aco_d3d11 PRIVATE src/neural/pass.cpp src/neural/pairs.cpp src/neural/bridge.cpp)
   target_compile_definitions(aco_d3d11 PRIVATE PHAROS_NEURAL)

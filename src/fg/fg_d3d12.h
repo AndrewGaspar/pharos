@@ -111,6 +111,8 @@ bool fg12_generating();
 // auto or fsr) runs anywhere.
 bool fg12_supported(uint32_t vendor);
 #ifdef PHAROS_NEURAL
+// Starts that device from Present, also with [fg] mode=off; nothing is generated for it.
+void fg12_start_device(IDXGISwapChain* sc);
 // The Direct3D 12 device with NGX started on it, for DLSS 5 (neural/pass.cpp). 0 not started, 1 starting, 2 ready (*out, borrowed), 3 there is none.
 int fg12_device(ID3D12Device** out);
 #endif
