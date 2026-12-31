@@ -1,15 +1,14 @@
 # DLSS 5 (3D-Guided Neural Rendering) in Origins
 
-Status, 2026-12-29: **DLSS 5 runs through NVIDIA's own driver core under Proton on Direct3D 12, in our test program on an
-RTX 5090. On Direct3D 11, which Origins uses, it is refused.** It has not run in a game yet. Pharos has a switch that only a
-special build contains; it now hands the picture to Direct3D 12 and back, and has only been tested with a stand-in for
-NVIDIA's part ("The bridge"). The person who owns this project decided on 2026-12-29 that the
-library from NVIDIA's RTX Remix may be used for a private test with Origins, although the licence doesn't clearly allow
-it, and that our own code and notes may be published. NVIDIA's libraries never go into this repository, a release or a
-package. A check that refuses us is reported, not got round.
+Status, 2026-12-30: **DLSS 5 runs in Origins in the lab, on an RTX 5090 under Proton: 2.2 ms per picture at 2560x1440, and a mild
+change of the look** ("In the game"). It runs through NVIDIA's own driver core on Direct3D 12; on Direct3D 11, which Origins uses, it is
+refused, so Pharos hands the picture over and back ("The bridge"). Only a special build for the lab contains it. The person who owns
+this project decided on 2026-12-29 that the library from NVIDIA's RTX Remix may be used for a private test with Origins, although the
+licence doesn't clearly allow it, and that our own code and notes may be published. NVIDIA's libraries never go into this repository, a
+release or a package. A check that refuses us is reported, not got round.
 
 How each point was established: **documented** (NVIDIA's pages, repositories or staff), **static** (files read here,
-nothing run), **reported** (third parties, not checked here), **inferred** (our conclusion, untested), **measured** (our test program on the card).
+nothing run), **reported** (third parties, not checked here), **inferred** (our conclusion, untested), **measured** (our test program or the game on the card).
 
 ## What it is
 
@@ -140,7 +139,7 @@ Three routes:
 
 1. **NGX on Direct3D 11**, as Pharos calls super resolution. Refused (measured).
 2. **NGX on Direct3D 12** beside the game, as our frame generation does. **The way to go**: the call works in the test program
-   (measured), and frame generation has solved the border. It costs copies, whose time isn't measured on a card yet.
+   (measured), and frame generation has solved the border. The copies and the ways cost 0.6 to 0.9 ms (measured, "The bridge").
 3. **NGX on Vulkan** on DXVK's device, which is what Remix does on Windows. Our Vulkan route for frame generation never
    wrote its picture under Proton (FRAME_GENERATION.md, "Vulkan route"), so this is the riskiest.
 
@@ -193,16 +192,28 @@ getting darker after its first frame (mean brightness -2.0, then -4.3 of 255), s
 
 **This is no verdict on the look**: the depth was made up, the picture was small and enlarged, and nothing moved as in a game.
 
-That darkening was seen only at 2560x1440 with the first model; at 1280x720 and 4K the picture stayed the same. The cause is
-not known. The test's picture has the encoding Remix uses, and its first frame had a reset; it differs in having 8 bits, no
-jitter and a made-up depth. `neural-test input` feeds one picture in ten ways to find out (floats, linear light, half the
-exposure, a reset on every frame, no depth, and intensity, tone or structure at 0). It has only run with the stand-in.
+**What the network wants to be given** (measured 2026-12-30, `neural-test input`, the same picture at 2560x1440 for 120 frames in ten ways). The
+darkening comes from the network's own history: it is over after 8 frames and doesn't go on to frame 119. With a reset on every frame it
+stays at the first frame's -2.0.
+
+| Fed with | Mean change of 255 | Brightness |
+| --- | --- | --- |
+| the game's 8 bits, sRGB code; twice, the same | 5.8 | -4.3 |
+| the same as 16-bit floats | 5.8 | -4.3 |
+| linear light | 5.6, colours shift more (9.4 at 1280x720) | -4.7 |
+| half the exposure | 3.9 | not compared |
+| everything far away instead of the made-up depth | 5.8, the same picture | -4.3 |
+| tone at 0 | 3.2 | -1.5 |
+| structure at 0 | 4.2 | +1.8 |
+| intensity at 0 | 0, nothing changed | 0 |
+
+So Pharos keeps `feed=bytes`, `history=1`, `depth=1`. For a still picture the depth made no difference; whether it does in motion isn't known.
 
 ### The bridge
 
 **In Pharos**, `src/neural/pass.cpp` puts DLSS 5 behind super resolution, before the HUD. It is only in builds with
 `-DPHAROS_NEURAL=ON`, which `scripts/package` refuses; it works only in the lab, and only with `[neural] enabled=1`.
-`tools/lab/neural-mod` makes the folder for the lab, outside the repository. It has never run in the game.
+`tools/lab/neural-mod` makes the folder for the lab, outside the repository.
 
 `src/neural/bridge.cpp` copies picture, depth and motion into textures shared with the Direct3D 12 device of frame generation
 (so it needs `[fg] mode=d3d12` on an NVIDIA card; generated frames may be off), runs DLSS 5 on a queue of its own, and
@@ -223,12 +234,40 @@ not supported by Vulkan host"), so the test (`neural-test bridge-nofence`) waits
 and once at 2560x1440): the same checks passed, without a word from the kernel about the card. At 2560x1440 a whole frame took
 3.4 ms with the bridge and 1.5 ms without, and 0.6 ms of the difference was the stand-in's own copying. The two ways took 0.16
 and 0.85 ms, the copies there 0.7 ms; the copy back shows 0.000 ms, so Direct3D 11 seems to do it outside the two time stamps, and
-only the whole frame is to be trusted for it. These are an integrated card's times; the RTX 5090's aren't measured.
+only the whole frame is to be trusted for it. These are an integrated card's times.
+
+**On the RTX 5090 with NVIDIA's library** (measured 2026-12-30, driver 620.85.02, GE-Proton11-12, no fault in the kernel's log): every check passed.
+
+| Picture | Whole frame without / with | DLSS 5 | Way there, way back | Memory, one eye / two |
+| --- | --- | --- | --- | --- |
+| 1280x720 | 0.41 / 2.10 ms | 1.3 ms | 0.33, 0.29 ms | 291 / 472 MB |
+| 2560x1440 | 0.95 / 3.27 ms | 2.2 ms | 0.29, 0.26 ms | 482 / 855 MB |
+| 3840x2160 | 1.67 / 5.90 ms | 4.05 ms | 0.46, 0.31 ms | 807 / 1505 MB |
+
+Two eyes take twice the time.
+
+### In the game
+
+Origins in the lab on the same machine (measured 2026-12-30, 2560x1440, DLSS Quality, Discovery Tour at the Sphinx, no frame rate cap, nine
+minutes in two starts; no refusal, no fault in the kernel's log). The network got the game's real picture, depth and motion.
+
+| | Off | On |
+| --- | --- | --- |
+| Flat | 153 to 155 fps | 124 to 127 fps |
+| 3D, side by side | 87 to 90 fps | 59.4 fps |
+| Flat with frame generation 2x | not measured | 82.5 drawn and 82.5 generated |
+
+- **Time**: DLSS 5 2.2 ms on the card, the ways 0.6 to 0.9 ms. Switched on for the first time, the picture stands still for 0.28 s, in 3D for 0.9 s.
+- **The look**, the medians of six stills four seconds apart: 1 of 255 darker, 12 % less saturated, 5 % less contrast over the whole picture and 12 %
+  more from pixel to pixel; red loses 7.5 of 255, blue gains 5.5. By eye: a little paler and flatter, no new detail in cloth or stone. Both eyes look alike.
+- **Over time**: no drift over the six stills, and single pixels waver as much as without it (5.3 of 255). Three consecutive pictures of a turning
+  camera show no trail (by eye). The turns with and without it had different views, so this doesn't compare them.
+- The HUD's marker stays sharp, because the HUD is drawn after it.
+- Not looked at: faces close up, night, water, dialogue, the other models and settings, and the full network.
 
 ## Next steps
 
-1. The bridge on the RTX 5090 with NVIDIA's library, and the times of each way.
-2. The ten ways of feeding on the RTX 5090; the switch gets the one that is right.
-3. Origins in the lab with the switch on and off: pictures with the game's real depth and motion, frame times, flicker.
-4. A public release with DLSS 5 in it would need NVIDIA's SDK or its consent, or a user who brings the library; that is a
+1. Pictures for the person who owns this project, who decides whether the look is worth 3 ms.
+2. If so: faces, night and dialogue, the three models, and what `tone` and `structure` do in the game.
+3. A public release with DLSS 5 in it would need NVIDIA's SDK or its consent, or a user who brings the library; that is a
    separate decision.
