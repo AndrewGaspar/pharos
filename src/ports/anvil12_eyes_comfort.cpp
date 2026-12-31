@@ -88,28 +88,50 @@ const Slot* newest() {
     if (s.number && s.number >= g_cut && s.sent && *s.sent && (!best || s.number > best->number)) best = &s;
   return best;
 }
-// Metres to the nearest thing that is large enough; 0: not known. The card is idle, and the gate closed.
-double nearest(const camera::Main& c) {
-  std::lock_guard guard(g_lock);
-  const auto* s = g_looker.ready ? newest() : nullptr;
-  if (!s) return 0;
-  const float* from = g_looker.values + size_t(s->number % slots) * samples;
+std::vector<double> depths(UINT64 look, const camera::Main& c) {  // in metres. With g_lock
+  const float* from = g_looker.values + size_t(look % slots) * samples;
   std::vector<double> all(from, from + samples);
   for (auto& d : all) {
     const double z = c.near_by / (d + c.deep);  // clip z = near_by - deep * metres, and clip w = metres
     d = std::isfinite(z) && z > 0 ? std::min(z, far_away) : far_away;
   }
+  return all;
+}
+// Metres to the nearest thing that is large enough; 0: not known. The card is idle, and the gate closed.
+double nearest(const camera::Main& c) {
+  std::lock_guard guard(g_lock);
+  const auto* s = g_looker.ready ? newest() : nullptr;
+  if (!s) return 0;
+  auto all = depths(s->number, c);
   const auto k = all.begin() + ptrdiff_t(samples * part);
   std::nth_element(all.begin(), k, all.end());
   return *k;
 }
 }  // namespace
 
+UINT64 newest_look() {
+  std::lock_guard guard(g_lock);
+  UINT64 best = 0;
+  for (const auto& s : g_looker.all)
+    if (s.number && s.sent && *s.sent) best = std::max(best, s.number);
+  return best;
+}
+bool nearest_at(UINT64 look, const camera::Main& c, const double (&parts)[3], double (&metres)[3]) {
+  std::lock_guard guard(g_lock);
+  if (!g_looker.ready || g_looker.all[look % slots].number != look) return false;
+  auto all = depths(look, c);
+  for (int i = 0; i < 3; ++i) {
+    const auto k = all.begin() + ptrdiff_t(samples * parts[i]);
+    std::nth_element(all.begin(), k, all.end());
+    metres[i] = *k;
+  }
+  return true;
+}
 void want(double percent) { g_limit = std::isfinite(percent) ? std::clamp(percent, 0., 100.) / 100 : 0; }
 
 // On the left eye's list, right after its DLSS: the depth is in the state for reading then, and the game sets all that it needs anew.
 void look(L* left, const NVSDK_NGX_Parameter* params, bool reset) {
-  if (g_limit <= 0) return;
+  if (g_limit <= 0 && !worldmap::on() && !glide::counts()) return;
   std::lock_guard guard(g_lock);
   auto& l = g_looker;
   if (reset) g_cut = l.number + 1, g_reset = 3;
@@ -147,6 +169,18 @@ void look(L* left, const NVSDK_NGX_Parameter* params, bool reset) {
   sends(left, s.sent);
 }
 
+// The newest one that the card is done with. It isn't asked for that: the game never has four frames on their way, and if it had, these would be the numbers of 64 looks ago.
+bool seen(std::vector<float>& depth) {
+  constexpr UINT64 late = 4;
+  std::lock_guard guard(g_lock);
+  const auto& l = g_looker;
+  if (!l.ready || l.number <= late) return false;
+  const auto& s = l.all[(l.number - late) % slots];
+  if (s.number != l.number - late || !s.sent || !*s.sent) return false;
+  const float* from = l.values + size_t(s.number % slots) * samples;
+  depth.assign(from, from + samples);
+  return true;
+}
 // Once a frame, before the distance comes into use: `wanted` metres between the eyes, or fewer. `idle` closes the gate and waits for the card, and says whether it is done.
 double limited(double wanted, bool in_use, const std::function<bool()>& idle) {
   constexpr double none = std::numeric_limits<double>::infinity();

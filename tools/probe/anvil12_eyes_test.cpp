@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "anvil12_eyes_below.h"
 #include "anvil12_eyes_shown.h"
 #include "anvil12_scene.h"
 #include "dlss/ngx.h"
@@ -37,6 +38,7 @@ namespace {
     if (FAILED(hr_)) printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x), give_up();               \
   } while (0)
 constexpr UINT W = 640, H = 360, in_flight = 2, workers = 8, table = 16, tables = 8192, object_count = 64;
+constexpr UINT tables_each = 48;  // for each frame on its way: more than the enum `kinds` in Picture has
 using L = ID3D12GraphicsCommandList;
 
 ComPtr<ID3D12Device5> dev;
@@ -172,15 +174,17 @@ ComPtr<ID3D12PipelineState> graphics(const char* vertex, const char* pixel, bool
 }
 ComPtr<ID3D12DescriptorHeap> descriptors(D3D12_DESCRIPTOR_HEAP_TYPE type, UINT n, bool shown);
 // EYES_INTERFACE=1: see element_corner() in the shaders. The vertices lie in memory of the card and are copied there once, and again in frame 100 with other places.
+// =2: the element's number comes from a second buffer, once for each instance, as in the game. It isn't the instance's own number.
 struct Interface {
   ComPtr<ID3D12RootSignature> root;
   ComPtr<ID3D12PipelineState> state;
   ComPtr<ID3D12CommandSignature> indirect;
   ComPtr<ID3D12DescriptorHeap> heap;
-  ComPtr<ID3D12Resource> upload, vertices, indices, picture;
+  ComPtr<ID3D12Resource> upload, vertices, indices, instances, picture;
   BYTE* mapped{};
   UINT step{};
-  static constexpr UINT later = 256, order = 512, list = 1024, arguments = 1536, blocks = 4096;
+  const bool each = atoi(getenv("EYES_INTERFACE") ? getenv("EYES_INTERFACE") : "0") == 2;
+  static constexpr UINT later = 256, order = 512, numbers = 768, first = 2, list = 1024, arguments = 1536, blocks = 4096;
   void make() {
     const D3D12_DESCRIPTOR_RANGE r[] = {{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 3, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 3, 1}, {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 30, 2}};
     D3D12_ROOT_PARAMETER p{};
@@ -190,7 +194,7 @@ struct Interface {
     CHECK(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr));
     CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
     const D3D12_INPUT_ELEMENT_DESC e[] = {{"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-                                          {"TEXCOORD", 1, DXGI_FORMAT_R32_UINT, 0, D3D12_APPEND_ALIGNED_ELEMENT, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+                                          {"TEXCOORD", 1, DXGI_FORMAT_R32_UINT, UINT(each), D3D12_APPEND_ALIGNED_ELEMENT, each ? D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA : D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, UINT(each)}};
     const auto vs = code("element_corner"), ps = code("element_pixel");
     D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
     d.pRootSignature = root.Get(), d.VS = {vs.data(), vs.size()}, d.PS = {ps.data(), ps.size()}, d.InputLayout = {e, 2};
@@ -206,6 +210,7 @@ struct Interface {
     auto hidden = buffer(256);
     hidden.Flags = D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
     vertices = committed(D3D12_HEAP_TYPE_DEFAULT, hidden, D3D12_RESOURCE_STATE_COMMON), indices = committed(D3D12_HEAP_TYPE_DEFAULT, hidden, D3D12_RESOURCE_STATE_COMMON);
+    if (each) instances = committed(D3D12_HEAP_TYPE_DEFAULT, hidden, D3D12_RESOURCE_STATE_COMMON);
     picture = committed(D3D12_HEAP_TYPE_DEFAULT, texture(16, 8, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     struct Vertex {
       float x, y;
@@ -221,7 +226,9 @@ struct Interface {
       int* one = rows + 20 + i * 20;
       one[0] = one[1] = 3, one[4] = i ? -1 : int(0xffffff00), one[5] = -1, one[8] = i ? 60 : -70, one[9] = 70;
     }
-    const UINT draw[5] = {6, 1, 0, 0, 0};
+    const UINT number_of[] = {9, 9, 0, 1};
+    memcpy(mapped + numbers, number_of, sizeof(number_of));
+    const UINT draw[5] = {6, 1, 0, 0, each ? first : 0};
     memcpy(mapped + arguments, draw, sizeof(draw));
     heap = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 16 * 6, true), step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     for (UINT i = 0; i < 16; ++i) {
@@ -241,6 +248,7 @@ struct Interface {
     block[0] = float(frame), memcpy(block + 32, rows, 8);
     memcpy(mapped + blocks + frame % 16 * 256, block, sizeof(block));
     if (frame == 0 || frame == 100) l->CopyBufferRegion(vertices.Get(), 0, upload.Get(), frame ? later : 0, 128), change(l, vertices.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+    if (frame == 0 && each) l->CopyBufferRegion(instances.Get(), 0, upload.Get(), numbers, 16), change(l, instances.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
     if (frame == 0) l->CopyBufferRegion(indices.Get(), 0, upload.Get(), order, 12), change(l, indices.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDEX_BUFFER);
     ID3D12DescriptorHeap* h[] = {heap.Get()};
     l->SetDescriptorHeaps(1, h), l->SetGraphicsRootSignature(root.Get()), l->SetPipelineState(state.Get());
@@ -248,9 +256,177 @@ struct Interface {
     const D3D12_VERTEX_BUFFER_VIEW v{vertices->GetGPUVirtualAddress(), 128, 16};
     const D3D12_INDEX_BUFFER_VIEW x{indices->GetGPUVirtualAddress(), 12, DXGI_FORMAT_R16_UINT};
     const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
+    if (each) {
+      const D3D12_VERTEX_BUFFER_VIEW n{instances->GetGPUVirtualAddress(), 16, 4};
+      l->IASetVertexBuffers(1, 1, &n);
+    }
     l->IASetVertexBuffers(0, 1, &v), l->IASetIndexBuffer(&x), l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST), l->RSSetViewports(1, &whole);
     l->ExecuteIndirect(indirect.Get(), 1, upload.Get(), arguments, nullptr, 0);
-    l->DrawIndexedInstanced(6, 1, 0, 4, 0);
+    l->DrawIndexedInstanced(6, 1, 0, 4, each ? first + 1 : 0);
+  }
+};
+// EYES_MAP=1: an interface as Resynced has it, drawn after DLSS over the finished picture, and a depth that goes with it. What is there changes with the frame, see now(). map.txt says for
+// each frame how many pixels each element lies to the right of where the program has put it, in the left eye and in the right one: "3:3"; with a comma its two edges say different things,
+// "-": it isn't seen. tools/lab/eyes-map judges that.
+// 2: its calls go to the card in two submissions. 3: its indirect draws lie 24 bytes apart. 4: the ring has no coordinates, so nobody can know this map.
+// 5: from frame 82 to 99 the frame's calls are recorded before the present of the frame before, so that 3D can go off between recording and submitting.
+struct MappedElement {
+  float x0, y0, x1, y1;
+  int solid;      // its corners' alpha
+  float cut = 0;  // nothing of it is drawn from there on to the right; -1: nothing at all
+};
+struct Mapped {
+  using Element = MappedElement;
+  using Call = std::vector<Element>;
+  enum Kind { world, map, spyglass, tab, loading, view };  // view: play, looking at something far away
+  static constexpr const char* names[] = {"world", "map", "spyglass", "tab", "loading", "view"};
+  static constexpr UINT slots = 4, most = 8, part = 4096, slot_size = part * most;  // of each call: arguments, block, vertices from 1024, indices from 3584
+  static constexpr UINT spare = 65536;  // the software driver doesn't begin buffers at 64 KB, so another one may lie in this one's last 64: then the base finds only that one there
+  static constexpr Element mark{400, 300, 420, 303, 255};  // drawn without an indirect call after the last one, with whatever viewport is there then
+  const int mode = getenv("EYES_MAP") ? atoi(getenv("EYES_MAP")) : 0;
+  const UINT stride = mode == 3 ? 24 : 20;
+  ComPtr<ID3D12RootSignature> root;
+  ComPtr<ID3D12PipelineState> state;
+  ComPtr<ID3D12CommandSignature> indirect;
+  ComPtr<ID3D12DescriptorHeap> heap;
+  ComPtr<ID3D12Resource> upload, numbers, vertices[most], indices[most];
+  BYTE* mapped{};
+  UINT step{};
+  FILE* out{};
+  static Kind now(UINT frame) { return frame < 40 ? world : frame < 100 ? map : frame < 110 ? world : frame < 120 ? loading : frame < 130 ? spyglass : frame < 140 ? view : frame < 160 ? tab : map; }
+  static double metres(UINT frame) {  // everywhere; 0: nothing is there
+    const Kind k = now(frame);
+    return k == world ? 5 : k == loading ? 0 : 6000;
+  }
+  bool ahead(UINT frame) const { return mode == 5 && frame >= 82 && frame < 100; }
+  // The map moves from frame 60 to 79, so its vertices are copied anew in each of those.
+  static bool changes(UINT frame) { return !frame || now(frame) != now(frame - 1) || (frame > 60 && frame < 80); }
+  std::vector<Call> calls(UINT frame) const {
+    constexpr Element whole{0, 0, W, H, 229}, clear{0, 0, W, H, 255, -1};
+    const float by = frame > 60 && frame < 100 ? float(std::min(frame, 79u) - 60) : 0;
+    Call ring{{300, 160, 340, 200, 204}, {306, 201, 334, 209, 204}};
+    if (mode == 4) ring.pop_back();
+    const Call bar{{-96, 304, 736, 356, 229}, {30, 330, 60, 340, 255}}, menu{whole, {500, 20, 560, 40, 255}, {80, 60, 200, 72, 255}};
+    switch (now(frame)) {
+      case map: case loading:
+        return {{whole, clear, {560, 160, 570, 172, 51}, {10, 200, 20, 220, 25},                                                                                 // background and ornaments
+                 {60 + by, 100, 76 + by, 116, 255}, {-30 + by, 120, 20 + by, 136, 255}, {200 + by, 60, 260 + by, 76, 255, 230 + by}, {624, 240, 640, 256, 128}},  // icons, one cut in half
+                ring, {{590, 50, 630, 66, 51}, {596, 54, 624, 62, 255}},
+                {clear, {600, 255, 620, 262, 255}, {344, 152, 500, 204, 255}, {350, 164, 490, 166, 255}, {352, 190, 372, 200, 38}, {600, 270, 620, 280, 255}},  // the info box between parts of the menu
+                bar};
+      case spyglass: return {{whole, {100, 100, 120, 110, 255}}, {{270, 130, 370, 230, 255}}, {{300, 160, 340, 200, 128}, {420, 176, 460, 184, 255}}, bar};
+      case tab: return {menu, bar, {{40, 100, 80, 140, 255}, {40, 141, 80, 149, 255}}};
+      default: return {{{160, 10, 480, 20, 255}, {318, 8, 322, 22, 255}}, {{300, 160, 340, 200, 255}, {306, 201, 334, 209, 255}}, {{100, 80, 116, 96, 255}}};
+    }
+  }
+  static UINT colour(size_t call, size_t element) { return UINT(40 + call * 25) | UINT(250 - element * 20) << 8 | UINT(60 + (call * 8 + element) * 3) << 16; }
+  void make() {
+    const D3D12_DESCRIPTOR_RANGE r{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 3, 0};
+    D3D12_ROOT_PARAMETER p{};
+    p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, p.DescriptorTable = {1, &r};
+    const D3D12_ROOT_SIGNATURE_DESC rd{1, &p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    ComPtr<ID3DBlob> blob;
+    CHECK(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr));
+    CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
+    const D3D12_INPUT_ELEMENT_DESC e[] = {{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+                                          {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+                                          {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 16, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+                                          {"TEXCOORD", 1, DXGI_FORMAT_R32_UINT, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1}};
+    const auto vs = code("mapped_corner"), ps = code("mapped_pixel");
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+    d.pRootSignature = root.Get(), d.VS = {vs.data(), vs.size()}, d.PS = {ps.data(), ps.size()}, d.InputLayout = {e, 4};
+    d.BlendState = opaque(), d.SampleMask = ~0u, d.RasterizerState = solid(), d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    d.NumRenderTargets = 1, d.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM, d.SampleDesc.Count = 1;
+    CHECK(dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&state)));
+    D3D12_INDIRECT_ARGUMENT_DESC a{};
+    a.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+    const D3D12_COMMAND_SIGNATURE_DESC sd{stride, 1, &a, 0};
+    CHECK(dev->CreateCommandSignature(&sd, nullptr, IID_PPV_ARGS(&indirect)));
+    upload = committed(D3D12_HEAP_TYPE_UPLOAD, buffer(slot_size * slots + spare), D3D12_RESOURCE_STATE_GENERIC_READ), numbers = committed(D3D12_HEAP_TYPE_UPLOAD, buffer(256), D3D12_RESOURCE_STATE_GENERIC_READ);
+    mapped = ::map<BYTE>(upload.Get());
+    for (UINT i = 0, *n = ::map<UINT>(numbers.Get()); i < 64; ++i) n[i] = i;
+    auto hidden = buffer(part + spare);
+    hidden.Flags = D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+    heap = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, slots * most, true), step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    for (UINT i = 0; i < most; ++i) vertices[i] = committed(D3D12_HEAP_TYPE_DEFAULT, hidden, D3D12_RESOURCE_STATE_COMMON), indices[i] = committed(D3D12_HEAP_TYPE_DEFAULT, hidden, D3D12_RESOURCE_STATE_COMMON);
+    for (UINT i = 0; i < slots * most; ++i) {
+      const D3D12_CONSTANT_BUFFER_VIEW_DESC c{upload->GetGPUVirtualAddress() + i * part + 256, 256};
+      dev->CreateConstantBufferView(&c, {heap->GetCPUDescriptorHandleForHeapStart().ptr + i * step});
+    }
+    out = fopen("map.txt", "w");
+  }
+  // Those calls of the frame, into the target that is bound.
+  void draw(ID3D12GraphicsCommandList* l, UINT frame, UINT from = 0, UINT to = ~0u) const {
+    const auto all = calls(frame);
+    ID3D12DescriptorHeap* h[] = {heap.Get()};
+    l->SetDescriptorHeaps(1, h), l->SetGraphicsRootSignature(root.Get()), l->SetPipelineState(state.Get()), l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const D3D12_VIEWPORT view{0, 0, W, H, 0, 1};
+    const D3D12_RECT rect{0, 0, W, H};
+    l->RSSetViewports(1, &view), l->RSSetScissorRects(1, &rect);
+    to = std::min(to, UINT(all.size()));
+    for (UINT i = from; i < to; ++i) {
+      const UINT64 at = frame % slots * slot_size + i * part;
+      if (changes(frame)) {
+        l->CopyBufferRegion(vertices[i].Get(), 0, upload.Get(), at + 1024, 2560), l->CopyBufferRegion(indices[i].Get(), 0, upload.Get(), at + 3584, 512);
+        change(l, vertices[i].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER), change(l, indices[i].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+      }
+      const D3D12_VERTEX_BUFFER_VIEW v[] = {{vertices[i]->GetGPUVirtualAddress(), 2560, 24}, {numbers->GetGPUVirtualAddress(), 256, 4}};
+      const D3D12_INDEX_BUFFER_VIEW x{indices[i]->GetGPUVirtualAddress(), 512, DXGI_FORMAT_R16_UINT};
+      l->IASetVertexBuffers(0, 2, v), l->IASetIndexBuffer(&x);
+      l->SetGraphicsRootDescriptorTable(0, {heap->GetGPUDescriptorHandleForHeapStart().ptr + (frame % slots * most + i) * step});
+      l->ExecuteIndirect(indirect.Get(), UINT(all[i].size()), upload.Get(), at, nullptr, 0);
+      if (i + 1 == all.size()) l->DrawIndexedInstanced(6, 1, UINT(all[i].size()) * 6, 0, 0);
+    }
+  }
+  // The game writes what its lists read after it has recorded them, so here too: until fill() the memory holds what an older frame had there.
+  void fill(UINT frame) const {
+    const auto all = calls(frame);
+    for (UINT i = 0; i < all.size(); ++i) {
+      auto* at = mapped + frame % slots * slot_size + i * part;
+      const float block[37] = {2.f / W, 0, 0, 0, 0, -2.f / H, 0, 0, 0, 0, 1, 0, -1, 1, .5f, 1};
+      memset(at, 0, 1024), memcpy(at + 256, block, sizeof(block));
+      for (UINT k = 0; k <= all[i].size(); ++k) {
+        const bool last = k == all[i].size();
+        const auto& e = last ? mark : all[i][k];
+        const UINT draw[5] = {6, 1, k * 6, 0, k};
+        if (!last) memcpy(at + k * stride, draw, sizeof(draw));
+        for (UINT c = 0; c < 4; ++c) {
+          const float place[3] = {c & 1 ? e.x1 : e.x0, c & 2 ? e.y1 : e.y0, 0}, uv[2] = {e.cut < 0 ? -1.f : e.cut > 0 ? 2.f : 0, e.cut};
+          const UINT is = (last ? 0x0a14ff : colour(i, k)) | UINT(e.solid) << 24;
+          auto* to = at + 1024 + (k * 4 + c) * 24;
+          memcpy(to, place, 12), memcpy(to + 12, &is, 4), memcpy(to + 16, uv, 8);
+        }
+        constexpr UINT16 order[] = {0, 1, 2, 2, 1, 3};
+        for (UINT c = 0; c < 6; ++c) reinterpret_cast<UINT16*>(at + 3584)[k * 6 + c] = UINT16(k * 4 + order[c]);
+      }
+    }
+  }
+  void look(UINT frame, const BYTE* left, const BYTE* right, UINT pitch) const {  // when the card has finished it
+    fprintf(out, "%u %s", frame, names[now(frame)]);
+    const auto see = [&](const Element& e, UINT its) {
+      for (const auto* eye : {left, right}) {
+        if (!eye) continue;
+        const auto* row = reinterpret_cast<const UINT*>(eye + UINT(e.y0 + 1) * pitch);  // its second row: what lies on it begins further down
+        int from = -1, to = -1;
+        for (UINT x = 0; x < W; ++x)
+          if ((row[x] & 0xffffff) == its) from = from < 0 ? int(x) : from, to = int(x) + 1;
+        fprintf(out, eye == left ? " " : ":");
+        // The picture's edges cut an element, and so do the moved viewport's: then only its other edge says something.
+        const int a = from - int(e.x0), b = to - int(e.cut > 0 ? e.cut : e.x1);
+        if (from < 0) fprintf(out, "-");
+        else if (e.x0 < 0 || !from) fprintf(out, "%d", b);
+        else if (e.x1 >= W || to == int(W) || a == b) fprintf(out, "%d", a);
+        else fprintf(out, "%d,%d", a, b);
+      }
+    };
+    const auto all = calls(frame);
+    for (UINT i = 0; i < all.size(); ++i) {
+      fprintf(out, " |");
+      for (UINT k = 0; k < all[i].size(); ++k)
+        if (const auto& e = all[i][k]; e.cut >= 0 && (e.x0 > 0 || e.x1 < W)) see(e, colour(i, k));
+    }
+    fprintf(out, " |"), see(mark, 0x0a14ff);
+    fprintf(out, "\n"), fflush(out);
   }
 };
 template <class T, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE Type>
@@ -333,6 +509,7 @@ void make_chain_where_others_were(const std::string& lists) {
 }
 void start(bool many_tables) {  // many_tables: four with constants for each draw, as Resynced's materials have
   if (getenv("EYES_SHOWN")) shown::watch();
+  if (getenv("EYES_REBUILD")) below::watch();
   CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev)));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 o5{};
   D3D12_FEATURE_DATA_D3D12_OPTIONS7 o7{};
@@ -375,7 +552,7 @@ void start(bool many_tables) {  // many_tables: four with constants for each dra
   CHECK(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr));
   CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
   visible = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, tables * table, true);
-  staging = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 32 * table, false);
+  staging = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, tables_each * table, false);
   rtvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 15, false), dsvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
   step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   // EYES_HEAPS=N: a depth view whose handle lies among those of another heap. With vkd3d-proton that happens by chance, with small heaps beside larger
@@ -448,7 +625,9 @@ Frame camera_at(UINT frame) {
     return kept ? kept : frame ? cut().at(frame - 1) : zoom;
   }();
   if (frozen) frame = 5;
-  const auto at = [](int n) { return Camera{.06 * std::sin(n * .11), .03 * std::cos(n * .07), {10, 20, 3}}; };
+  // EYES_SWAY=1: it also goes to and fro, by up to 33 mm a frame. EYES_WALK=.02: from frame 40 to 80 it walks sideways, by so much in each frame. Else it only turns.
+  static const double sway = getenv("EYES_SWAY") ? .3 : 0, walk = getenv("EYES_WALK") ? atof(getenv("EYES_WALK")) : 0;
+  const auto at = [](int n) { return Camera{.06 * std::sin(n * .11), .03 * std::cos(n * .07), {10 + sway * std::sin(n * .11) + walk * std::clamp(n - 40, 0, 40), 20, 3}}; };
   return {at(int(frame)), at(int(frame) - 1), .001 * (frame % 3), -.0007 * (frame % 2), false, zoom, zoom_before};
 }
 
@@ -485,7 +664,7 @@ void flip(UINT frame) {
 }
 
 int picture(UINT frames, double stand, const char* file) {
-  auto quiet = compute("quiet"), cull = compute("cull"), shade = from_library("shade"), once = compute("once"), later = compute("later"), paint = compute("paint"), pattern = compute("pattern"), remember = compute("remember");
+  auto quiet = compute("quiet"), cull = compute("cull"), place_boxes = compute("place_boxes"), shade = from_library("shade"), once = compute("once"), later = compute("later"), paint = compute("paint"), pattern = compute("pattern"), remember = compute("remember");
   auto many = graphics("many", "plain", true), one = graphics("one", "plain", true), show = graphics("full", "show", false);
   auto mesh = has_mesh ? meshes() : nullptr;
 
@@ -518,7 +697,9 @@ int picture(UINT frames, double stand, const char* file) {
 
   const auto def = D3D12_HEAP_TYPE_DEFAULT;
   auto args = committed(def, buffer(64, true), uav), predicate = committed(def, buffer(64, true), uav);
-  auto instances = committed(def, buffer(256, true), uav);
+  const UINT boxes = getenv("EYES_BOXES") ? UINT(atoi(getenv("EYES_BOXES"))) : 0, things = boxes >= 5 ? 6 : 4, things_size = things * sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
+  auto boxes_beside = committed(def, buffer(things_size, false), D3D12_RESOURCE_STATE_COPY_DEST);
+  auto instances = committed(def, buffer(things_size, true), D3D12_RESOURCE_STATE_COPY_DEST);  // filled by the CPU, as Resynced's
   auto colour = committed(def, texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), D3D12_RESOURCE_STATE_RENDER_TARGET);
   // EYES_SHOWN=1: with generated frames. DLSS gets motion and depth of the picture's size, and each picture carries its number.
   const bool generated = getenv("EYES_SHOWN");
@@ -557,7 +738,7 @@ int picture(UINT frames, double stand, const char* file) {
   D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC bottom{}, top{};
   bottom.Inputs = {D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE, 1, D3D12_ELEMENTS_LAYOUT_ARRAY, {}};
   bottom.Inputs.pGeometryDescs = &geometry;
-  top.Inputs = {D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE, 4, D3D12_ELEMENTS_LAYOUT_ARRAY, {}};
+  top.Inputs = {D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE, things, D3D12_ELEMENTS_LAYOUT_ARRAY, {}};
   top.Inputs.InstanceDescs = instances->GetGPUVirtualAddress();
   D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO need{}, need2{};
   dev->GetRaytracingAccelerationStructurePrebuildInfo(&bottom.Inputs, &need);
@@ -578,8 +759,8 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateQueryHeap(&qh, IID_PPV_ARGS(&visibility)));
 
   // Views: written once to a heap of the CPU's, copied into the shader's for every pass.
-  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, solid_table, plain_solid_table, plant_table, planted_table, skin_table, figure_table, stream_table, streamed_table, expose_table, exposed_table, kinds };
-  static_assert(kinds <= 32);
+  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, solid_table, plain_solid_table, plant_table, planted_table, skin_table, figure_table, stream_table, streamed_table, light_table2, cluster_table, hits_table, boxes_table, expose_table, exposed_table, before_table, kinds };
+  static_assert(kinds <= tables_each);
   const auto srv = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT64 first, UINT n) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};
     d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -606,10 +787,15 @@ int picture(UINT frames, double stand, const char* file) {
     for (UINT i : {1u, 2u, 3u}) uavs(t, i, nullptr, 0, 1);
     uavs(t, 4, nullptr, 0, 0);
   }
-  uavs(cull_table, 0, seen.Get(), 4, 1024), uavs(cull_table, 1, args.Get(), 0, 16), uavs(cull_table, 2, predicate.Get(), 0, 16), uavs(cull_table, 3, instances.Get(), 0, 64);
+  // What the rays meet, in every frame anew. EYES_BOXES=1: placed around the eye, by the CPU; the rays then start at 0. 2: at places in the world, but written
+  // by the card. 3: as 2, by the CPU, but a pass runs between the copy and the build. 4: as 3, but it is a copy from the card's own memory.
+  // 5: as 1, 6: at places in the world, by the CPU, both with half of them riding along with the camera, as a ship does, in another order each time, and with
+  // two more that nobody can tell apart.
+  uavs(boxes_table, 1, instances.Get(), 0, 64);
+  uavs(cull_table, 0, seen.Get(), 4, 1024), uavs(cull_table, 1, args.Get(), 0, 16), uavs(cull_table, 2, predicate.Get(), 0, 16);
   srv(shade_table, 1, reserved.Get(), 16, 0, 64), uavs(shade_table, 4, image[0].Get(), 0, 0);
   uavs(pattern_table, 4, image[1].Get(), 0, 0);
-  srv(shade_table, 3, fed.Get(), 4, 0, 64), srv(shade_table, 4, kept.Get(), 16, 0, 64), uavs(once_table, 5, kept.Get(), 16, 64);
+  srv(shade_table, 3, fed.Get(), 4, 0, 64), srv(shade_table, 4, kept.Get(), 16, 0, 64), uavs(once_table, 5, kept.Get(), 16, 64), uavs(before_table, 5, kept.Get(), 16, 64);
   uavs(old_table, 4, old_image.Get(), 0, 0), srv(show_table3, 2, old_image.Get(), 0, 0, 0);
   srv(remember_table, 3, seen.Get(), 4, 0, 1024), uavs(remember_table, 5, reserved.Get(), 16, 64);
   srv(show_table, 2, image[0].Get(), 0, 0, 0), srv(show_table2, 2, image[1].Get(), 0, 0, 0);
@@ -636,6 +822,9 @@ int picture(UINT frames, double stand, const char* file) {
   const bool solids = getenv("EYES_SOLIDS"), has_interface = getenv("EYES_INTERFACE");
   Interface elements;
   if (has_interface) elements.make();
+  const bool has_map = getenv("EYES_MAP");  // with EYES_SHOWN and EYES_DLSS
+  Mapped on_map;
+  if (has_map) on_map.make();
   ComPtr<ID3D12PipelineState> solid_thing;
   ComPtr<ID3D12Resource> solid_targets[4];
   D3D12_CPU_DESCRIPTOR_HANDLE solid_views[5]{rtv};
@@ -647,14 +836,33 @@ int picture(UINT frames, double stand, const char* file) {
       dev->CreateRenderTargetView(solid_targets[i - 1].Get(), nullptr, solid_views[i]);
     }
   }
+  // EYES_WRONG=A-B: what EYES_BOXES and EYES_REBUILD do wrong they do only from frame A until B (0: to the end). EYES_WORLD=N: with EYES_SOLIDS there is a
+  // load until frame N, which draws nothing into the G-buffer, or with EYES_FIGURE=1 two things. From then on it is ten. EYES_AGAIN=K: both begin anew every K frames.
+  UINT wrong_from = 0, wrong_end = 0;
+  if (const char* w = getenv("EYES_WRONG")) sscanf(w, "%u-%u", &wrong_from, &wrong_end);
+  const UINT again_every = getenv("EYES_AGAIN") ? UINT(atoi(getenv("EYES_AGAIN"))) : ~0u;
+  const auto wrong = [=](UINT n) { return n %= again_every, n >= wrong_from && (!wrong_end || n < wrong_end); };
+  const UINT world_from = getenv("EYES_WORLD") ? UINT(atoi(getenv("EYES_WORLD"))) : 0;
+  const UINT load_draws = getenv("EYES_FIGURE") ? 2 : 0;
   // EYES_LAMPS=1: lamps whose places and shadow matrices the CPU writes relative to the camera, and copies bring to the GPU, with the sizes and in the
-  // order of Resynced's. 2: a second such pair, as with ray tracing. 3: one record holds what is no place.
+  // order of Resynced's. 2: a second such pair, as with ray tracing, for the lights of what the rays meet, and the block of constants from which a pass works
+  // out where they reach. 3: one record holds what is no place.
+  const int rebuilds = getenv("EYES_REBUILD") ? atoi(getenv("EYES_REBUILD")) : 0;
   const int lights = getenv("EYES_LAMPS") ? atoi(getenv("EYES_LAMPS")) : 0;
-  constexpr UINT lamp_count = 5, lamp_size = 96, shadow_size = 744;
+  constexpr UINT lamp_counts[2] = {5, 4}, lamp_size = 96, shadow_size = 744, pair_size = 4352, reaches_size = 16384, squares = 256 * 64;
+  const int pairs = lights == 2 ? 2 : lights ? 1 : 0;
+  ComPtr<ID3D12PipelineState> cluster, hits;
+  ComPtr<ID3D12Resource> reached;
   auto light = graphics("lit", "tinted", false);
   ComPtr<ID3D12Resource> lamp_places[2], lamp_shadows[2];
   for (int i = 0; i < 2; ++i) lamp_places[i] = committed(def, buffer(512 * lamp_size, true), D3D12_RESOURCE_STATE_COPY_DEST), lamp_shadows[i] = committed(def, buffer(512 * shadow_size, true), D3D12_RESOURCE_STATE_COPY_DEST);
   srv(light_table, 1, lamp_places[0].Get(), 16, 0, 512 * lamp_size / 16), srv(light_table, 3, lamp_shadows[0].Get(), 4, 0, 512 * shadow_size / 4);
+  if (pairs == 2) {
+    cluster = compute("cluster"), hits = compute("hits"), reached = committed(def, buffer(squares * 4, true), uav);
+    srv(light_table2, 1, lamp_places[1].Get(), 16, 0, 512 * lamp_size / 16), srv(light_table2, 3, lamp_shadows[1].Get(), 4, 0, 512 * shadow_size / 4);
+    uavs(cluster_table, 0, reached.Get(), 4, squares);
+    srv(hits_table, 1, lamp_places[1].Get(), 16, 0, 512 * lamp_size / 16), srv(hits_table, 3, reached.Get(), 4, 0, squares), uavs(hits_table, 4, image[1].Get(), 0, 0);
+  }
   shared_picture = committed(def, texture(64, 36, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE), D3D12_RESOURCE_STATE_COPY_DEST);
   CHECK(shared_picture->SetName(L"planted picture"));
 
@@ -944,6 +1152,9 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&turns)));
   first.make(), last.make(), out.make();
   for (auto& w : worker) w.make();
+  Lists map_lists[2];
+  for (auto& m : map_lists)
+    if (has_map) m.make();
   Fence done[in_flight];
   for (auto& f : done) CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&f.fence)));
   // `done` is the first queue's alone. The other queue's list of a frame can still be waiting then, with its allocator, its tables
@@ -981,6 +1192,7 @@ int picture(UINT frames, double stand, const char* file) {
       ++compared, same += !n, worst = std::max(worst, n);
     }
     if (frame % 20 == 19) fwrite(both ? q : p, 1, pitch * H, saved);
+    if (has_map) on_map.look(frame, p, both ? q : nullptr, pitch);
   };
   constexpr auto target = D3D12_RESOURCE_STATE_RENDER_TARGET, from = D3D12_RESOURCE_STATE_COPY_SOURCE, to = D3D12_RESOURCE_STATE_COPY_DEST;
   constexpr auto argument = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;  // the same bit as for predication
@@ -1007,9 +1219,17 @@ int picture(UINT frames, double stand, const char* file) {
   UINT64 barriers = 0;
   std::thread lifter, busy;
   const bool flips = getenv("EYES_FLIP"), holds = getenv("EYES_HOLD");
-  // EYES_BEHIND=N: from frame N on, for ten frames, the GPU begins with a frame only when the next one is submitted too.
+  // EYES_BEHIND=N: from frame N on, for ten frames (EYES_BEHIND_FOR), the GPU begins with a frame only when the next one is submitted too. EYES_BEHIND_ON=2: only
+  // the other queue does, and it alone reads a block of its own. EYES_SETTLED=1: the GPU is done with each frame before the next one.
+  // EYES_NEIGHBOUR=1: with EYES_FREEZE, a row that no shader reads changes in the block `own`, as in a neighbour that a view reaches into.
+  // EYES_BEFORE=1: a submission comes before all others of the frame and reads a block of its own, where the row holds the last frame's camera. 2: and the last frame's main block.
+  // EYES_MIXED=N: a row holds this frame's camera, and in every Nth frame the last one's.
   frozen = getenv("EYES_FREEZE");
-  const UINT behind = number("EYES_BEHIND");
+  const UINT behind = number("EYES_BEHIND"), behind_for = number("EYES_BEHIND_FOR") ? number("EYES_BEHIND_FOR") : 10;
+  const bool apart_queue = number("EYES_BEHIND_ON") == 2, settles = getenv("EYES_SETTLED"), neighbour = getenv("EYES_NEIGHBOUR");
+  const UINT mixed = number("EYES_MIXED"), comes_before = number("EYES_BEFORE");
+  Lists soonest;
+  if (comes_before) soonest.make();
   UINT64 owed = 0;
   std::atomic<bool> stop{};
   // EYES_GENERATE=1: the game asks Streamline for frames at 4x (anvil12_streamline_standin.cpp). What the generator gets is printed.
@@ -1186,6 +1406,7 @@ int picture(UINT frames, double stand, const char* file) {
     const auto here = camera_at(frame).now, there = here.beside(stand);
     float own[32 * 4]{};
     // Read far behind the rows that move.
+    own[121] = (boxes == 1 || boxes == 5) && wrong(frame);  // what the rays meet lies around the eye
     own[120] = frozen ? .5f : float(frame % 5) / 4, reinterpret_cast<float*>(mapped + at)[1200] = frozen ? .5f : float(frame % 3) / 2;
     const UINT loops = frozen ? 40 : 40 + frame % 7;
     own[124] = 1;  // brightness, for `compose`
@@ -1225,7 +1446,18 @@ int picture(UINT frames, double stand, const char* file) {
       memcpy(mapped + simulates_at, theirs.v.data(), scene_size);
       for (int r = 0; drops_of && r < 3; ++r) memcpy(own + 48 + r * 4, theirs.v.data() + 16 + r * 4, 12), own[60 + r] = float(here.eye[r]);
     }
+    if (neighbour) own[127] = float(frame + 1);
+    if (mixed && frame % mixed == 0)
+      for (int i = 0; i < 3; ++i) own[20 + i] = float(camera_at(frame).before.beside(stand).eye[i]);
     memcpy(mapped + at + own_at, own, sizeof(own));
+    if (apart_queue) memcpy(mapped + at + own_at + 2048, own, sizeof(own));
+    if (comes_before) {
+      const auto last = camera_at(frame).before.beside(stand);
+      float theirs[32 * 4]{};
+      for (int i = 0; i < 3; ++i) theirs[20 + i] = float(last.eye[i]);
+      memcpy(mapped + at + own_at + 2048, theirs, sizeof(theirs));
+      if (comes_before == 2) memcpy(mapped + simulates_at, scene(camera_at(frame ? frame - 1 : 0), stand).v.data(), scene_size);
+    }
     for (UINT k = 0; solids && k < 2; ++k) {
       const auto f = camera_at(frame);
       const M view = there.to_view(), camera = lens(fx * f.zoom, fy * f.zoom, f.jx, f.jy) * view, last = lens(fx * f.zoom_before, fy * f.zoom_before, f.jx, f.jy) * view, object{{{.9, 0, 0, 11.4}, {0, 1, 0, 13}, {0, 0, .7, 3.6}, {0, 0, 0, 1}}}, all = k ? camera : camera * object, all_last = k ? last : last * object;
@@ -1241,10 +1473,11 @@ int picture(UINT frames, double stand, const char* file) {
       for (UINT i = 1; i < in_flight; ++i) settled(frame - i);
       make_exposure();
     }
-    const UINT base = slot * 32;
+    const UINT reaches_at = 131072 + (frame % 16) * reaches_size;
+    const UINT base = slot * tables_each;
     for (UINT t = 0; t < kinds; ++t) {
       dev->CopyDescriptorsSimple(table - 2, place(visible.Get(), (base + t) * table + 2), place(staging.Get(), t * table + 2), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + ((t >= depth_table && t < scrap_table) || t == stream_table || t == expose_table ? simulates_at : at), scene_size}, b{upload->GetGPUVirtualAddress() + at + own_at + (t == solid_table ? 512 : t == plain_solid_table ? 1024 : 0), 512};
+      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + ((t >= depth_table && t < scrap_table) || t == stream_table || t == expose_table || t == before_table ? simulates_at : at), scene_size}, b{upload->GetGPUVirtualAddress() + (t == cluster_table ? reaches_at : at + own_at + ((apart_queue && t == once_table) || t == before_table ? 2048 : 0) + (t == solid_table ? 512 : t == plain_solid_table ? 1024 : 0)), t == cluster_table ? reaches_size : 512};
       dev->CreateConstantBufferView(&a, place(visible.Get(), (base + t) * table));
       dev->CreateConstantBufferView(&b, place(visible.Get(), (base + t) * table + 1));
     }
@@ -1252,17 +1485,17 @@ int picture(UINT frames, double stand, const char* file) {
       l->SetPipelineState(p), l->SetComputeRootDescriptorTable(0, shown(base + t)), l->Dispatch(x, y, 1);
     };
     const auto cull_now = [&](ID3D12GraphicsCommandList6* l, UINT n) {
-      const UINT c[4] = {n, 0, UINT(low->GetGPUVirtualAddress()), UINT(low->GetGPUVirtualAddress() >> 32)};
-      l->SetComputeRoot32BitConstants(1, 4, c, 0);
+      l->SetComputeRoot32BitConstant(1, n, 0);
       dispatch(l, cull.Get(), cull_table, 1, 1);
     };
 
     const UINT lamps_at = 720896 + (frame % 16) * 8192, shadows_at = lamps_at + 512;
-    if (lights) {
+    for (int pair = 0; pair < pairs; ++pair) {
       const auto record = [&](UINT i, UINT size) { return std::vector<float>(size / 4, float(i) + .25f); };
-      for (UINT i = 0; i < lamp_count; ++i) {
+      for (UINT i = 0; i < lamp_counts[pair]; ++i) {
         auto p = record(i, lamp_size), s = record(i, shadow_size);
-        const double at[3] = {8.5 + i * .8, 14.5, 2.2 + i * .3};
+        const auto& near_it = objects[8 + i].at;
+        const double at[3] = {pair ? near_it[0] + .1 : 8.5 + i * .8, pair ? near_it[1] + .1 : 14.5, pair ? near_it[2] - .1 : 2.2 + i * .3};
         for (int k = 0; k < 3; ++k) p[k] = float(at[k] - there.eye[k]);
         const auto relative = [&](float* row, int n) {  // what it makes of a place in the world is the same for every eye
           double w = .1 * n;
@@ -1281,16 +1514,21 @@ int picture(UINT frames, double stand, const char* file) {
           r[4] = float((relative(r, n) - .1 * n) * r[3] + .1 * n);
         }
         if (lights == 3 && i == 3) s[141] = NAN;
-        memcpy(mapped + lamps_at + i * lamp_size, p.data(), lamp_size), memcpy(mapped + shadows_at + i * shadow_size, s.data(), shadow_size);
+        memcpy(mapped + lamps_at + pair * pair_size + i * lamp_size, p.data(), lamp_size), memcpy(mapped + shadows_at + pair * pair_size + i * shadow_size, s.data(), shadow_size);
+        if (pair) p[3] = .35f, memcpy(mapped + reaches_at + i * 16, p.data(), 16);
       }
+      // Behind the lights in use: nothing, what is no number, and lights that are gone.
+      const UINT rest[3][4] = {{}, {0x7fc00000, 0x7f800000, 7, 0}, {0x40000000, 0x40400000, 0x40800000, 0x3f800000}};
+      for (UINT i = lamp_counts[pair]; pair && i < reaches_size / 16; ++i) memcpy(mapped + reaches_at + i * 16, rest[i % 3], 16);
     }
 
     // 1: compute.
     auto* l = first.open(slot);
-    // EYES_RAYS=N EYES_RAYS_END=M: after the first frame something is built for rays only from frame N until M (0: to the end).
+    // EYES_RAYS=N EYES_RAYS_END=M: after the first frame rays are traced only from frame N until M (0: to the end). What they meet is built when it has
+    // changed, in every 16th frame, as Resynced doesn't build in each.
     static const UINT rays_from = number("EYES_RAYS"), rays_end = number("EYES_RAYS_END"), rays_every = number("EYES_RAYS_EVERY");
     const UINT turn = rays_every ? frame % rays_every : frame;  // EYES_RAYS_EVERY=K: again in every K frames
-    const bool builds = !frame || (turn >= rays_from && (!rays_end || turn < rays_end));
+    const bool traces = !frame || (turn >= rays_from && (!rays_end || turn < rays_end)), builds = !frame || (traces && (frame % 16 == 0 || boxes || rebuilds == 3));
     if (!frame) {
       l->BuildRaytracingAccelerationStructure(&bottom, 0, nullptr);
       done_writing(l);
@@ -1308,9 +1546,9 @@ int picture(UINT frames, double stand, const char* file) {
       done_writing(l);
       change(l, old_image.Get(), uav, read);
     }
-    for (int i = 0; i < (lights == 2 ? 2 : lights ? 1 : 0); ++i) {
-      l->CopyBufferRegion(lamp_shadows[i].Get(), 0, upload.Get(), shadows_at, lamp_count * shadow_size);
-      l->CopyBufferRegion(lamp_places[i].Get(), 0, upload.Get(), lamps_at, lamp_count * lamp_size);
+    for (int i = 0; i < pairs; ++i) {
+      l->CopyBufferRegion(lamp_shadows[i].Get(), 0, upload.Get(), shadows_at + i * pair_size, lamp_counts[i] * shadow_size);
+      l->CopyBufferRegion(lamp_places[i].Get(), 0, upload.Get(), lamps_at + i * pair_size, lamp_counts[i] * lamp_size);
       change(l, lamp_shadows[i].Get(), to, read), change(l, lamp_places[i].Get(), to, read);
     }
     if (plants) {
@@ -1352,6 +1590,7 @@ int picture(UINT frames, double stand, const char* file) {
         change(l, figure.Get(), to, read);
       }
     }
+    if (pairs == 2) l->SetComputeRoot32BitConstant(1, lamp_counts[1], 0), dispatch(l, cluster.Get(), cluster_table, 4, 64), change(l, reached.Get(), uav, read);
     if (drops_of) {
       for (UINT s = 0; !frame && s < 2; ++s) {
         change(l, particles[s].Get(), read, to);
@@ -1363,10 +1602,36 @@ int picture(UINT frames, double stand, const char* file) {
     }
     cull_now(l, 48);
     done_writing(l);
-    change(l, instances.Get(), uav, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    if (builds) l->BuildRaytracingAccelerationStructure(&top, 0, nullptr);
-    done_writing(l, world.Get());
-    change(l, instances.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, uav);
+    if (builds) {
+      const UINT things_at = 602112 + (boxes || rebuilds == 3 ? frame : frame / 16) % 16 * 512;
+      const auto eye = there.eye;
+      for (UINT k = 0; k < things; ++k) {
+        const auto& o = objects[k + 8];
+        D3D12_RAYTRACING_INSTANCE_DESC thing{{{o.size, 0, 0, o.at[0] + (frozen ? 0 : .1f * float(frame / 16 % 3))}, {0, 1, 0, o.at[1]}, {0, 0, o.size, o.at[2]}}, std::min(k, 4u), 0xff, 0, 0, low->GetGPUVirtualAddress()};
+        const auto first = camera_at(0).now;
+        const bool rides = boxes >= 5 && k % 2;
+        for (int i = 0; i < 3 && (boxes == 1 || boxes >= 5) && wrong(frame); ++i) thing.Transform[i][3] = float(o.at[i] + (rides ? eye[i] - first.eye[i] : 0) - (boxes == 6 ? 0 : eye[i]));
+        memcpy(mapped + things_at + (boxes >= 5 ? (k + frame) % things : k) * sizeof(thing), &thing, sizeof(thing));
+      }
+      l->CopyBufferRegion(instances.Get(), 0, upload.Get(), things_at, things_size);
+      if (boxes == 4 && wrong(frame)) {
+        change(l, instances.Get(), to, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        l->CopyBufferRegion(boxes_beside.Get(), 0, instances.Get(), 0, things_size);
+        change(l, instances.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, to), change(l, boxes_beside.Get(), to, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        l->CopyBufferRegion(instances.Get(), 0, boxes_beside.Get(), 0, things_size);
+        change(l, boxes_beside.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, to);
+      } else if ((boxes == 2 || boxes == 3) && wrong(frame)) {
+        const UINT64 low_at = low->GetGPUVirtualAddress();
+        const UINT c[4] = {boxes, 0, UINT(low_at), UINT(low_at >> 32)};
+        change(l, instances.Get(), to, uav);
+        l->SetComputeRoot32BitConstants(1, 4, c, 0), dispatch(l, place_boxes.Get(), boxes_table, 1, 1), done_writing(l);
+        change(l, instances.Get(), uav, to);
+      }
+      change(l, instances.Get(), to, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      l->BuildRaytracingAccelerationStructure(&top, 0, nullptr);
+      done_writing(l, world.Get());
+      change(l, instances.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, to);
+    }
     change(l, seen.Get(), uav, read), change(l, args.Get(), uav, argument), change(l, predicate.Get(), uav, argument);
     change(l, reserved.Get(), uav, read);
     const float black[4] = {.05f, .06f, .07f, 1};
@@ -1439,7 +1704,7 @@ int picture(UINT frames, double stand, const char* file) {
     // The two pictures that share memory, each shown before the next one is made.
     alias(l, image[1].Get(), image[0].Get());
     l->DiscardResource(image[0].Get(), nullptr);
-    dispatch(l, builds ? shade.Get() : quiet.Get(), shade_table, 8, 5);
+    dispatch(l, traces ? shade.Get() : quiet.Get(), shade_table, 8, 5);
     change(l, fed.Get(), read, to);
     l->CopyBufferRegion(fed.Get(), 0, kept.Get(), 512, 256);
     change(l, fed.Get(), to, read);
@@ -1456,7 +1721,19 @@ int picture(UINT frames, double stand, const char* file) {
     put(image[0].Get(), show_table, 0);
     alias(l, image[0].Get(), image[1].Get());
     l->DiscardResource(image[1].Get(), nullptr);
-    dispatch(l, pattern.Get(), pattern_table, 8, 5);
+    dispatch(l, pairs == 2 ? hits.Get() : pattern.Get(), pairs == 2 ? hits_table : pattern_table, 8, 5);
+    // EYES_REBUILD=3: in each frame, behind the rays, nothing at all is built in its place: what the next frame needs is built there before its rays.
+    // EYES_REBUILD=1: the same is built once more behind the rays, in the same list, and the barrier comes after that. 2: in the submission's next list.
+    const auto build_again = [&] {
+      change(l, instances.Get(), to, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      auto what = top;
+      if (rebuilds == 3) what.Inputs.NumDescs = 0;
+      l->BuildRaytracingAccelerationStructure(&what, 0, nullptr);
+      done_writing(l, world.Get());
+      change(l, instances.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, to);
+    };
+    const int again = traces && wrong(frame) && frame >= 20 && (frame % 5 == 0 || rebuilds == 3) ? rebuilds : 0;
+    if (again == 1 || again == 3) build_again();
     put(image[1].Get(), show_table2, 200);
     if (has_interface) {
       l->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
@@ -1470,7 +1747,9 @@ int picture(UINT frames, double stand, const char* file) {
       l->OMSetRenderTargets(5, solid_views, FALSE, nullptr);
       l->RSSetViewports(1, &whole);
       l->SetPipelineState(solid_thing.Get());
-      for (UINT i = 0; i < 2; ++i) l->SetGraphicsRootDescriptorTable(0, shown(base + solid_table + i)), l->SetGraphicsRoot32BitConstant(1, i, 0), l->DrawInstanced(4, 1, 0, 0);
+      const UINT calls = !world_from ? 2 : frame % again_every >= world_from ? 10 : load_draws;
+      for (UINT k = 0; k < calls; ++k)
+        if (const UINT i = k % 2; true) l->SetGraphicsRootDescriptorTable(0, shown(base + solid_table + i)), l->SetGraphicsRoot32BitConstant(1, i, 0), l->DrawInstanced(4, 1, 0, 0);
       l->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
     }
     if (more) {
@@ -1500,9 +1779,12 @@ int picture(UINT frames, double stand, const char* file) {
       const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
       l->RSSetViewports(1, &whole);
       l->SetPipelineState(light.Get());
-      l->SetGraphicsRootDescriptorTable(0, shown(base + light_table));
-      l->DrawInstanced(4, lamp_count, 0, 0);
-      for (int i = 0; i < (lights == 2 ? 2 : 1); ++i) change(l, lamp_shadows[i].Get(), read, to), change(l, lamp_places[i].Get(), read, to);
+      for (int i = 0; i < pairs; ++i) {
+        l->SetGraphicsRootDescriptorTable(0, shown(base + (i ? light_table2 : light_table)));
+        l->DrawInstanced(4, lamp_counts[i], 0, 0);
+        change(l, lamp_shadows[i].Get(), read, to), change(l, lamp_places[i].Get(), read, to);
+      }
+      if (reached) change(l, reached.Get(), read, uav);
     }
     if (plants) {
       const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
@@ -1623,6 +1905,10 @@ int picture(UINT frames, double stand, const char* file) {
           l->ClearDepthStencilView(place(dsvs.Get(), 0), D3D12_CLEAR_FLAG_DEPTH, 0, 0, 0, nullptr);
           l->ClearDepthStencilView(place(dsvs.Get(), 0), D3D12_CLEAR_FLAG_DEPTH, float(.1 / metres - 1.55e-6), 0, 1, &r);
         }
+        if (has_map) {
+          const double far_off = Mapped::metres(frame);
+          l->ClearDepthStencilView(place(dsvs.Get(), 0), D3D12_CLEAR_FLAG_DEPTH, far_off > 0 ? float(.1 / far_off - 1.55e-6) : 0.f, 0, 0, nullptr);
+        }
         change(l, depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, read);
         const auto f = camera_at(frame);
         p.set(NVSDK_NGX_Parameter_Depth, depth.Get()), p.set(NVSDK_NGX_Parameter_MV_Scale_X, float(W)), p.set(NVSDK_NGX_Parameter_MV_Scale_Y, float(H));
@@ -1631,6 +1917,10 @@ int picture(UINT frames, double stand, const char* file) {
         p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, W - less), p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, H - less / 2);
       }
       p.set(NVSDK_NGX_Parameter_Color, colour.Get()), p.set(NVSDK_NGX_Parameter_MotionVectors, moves), p.set(NVSDK_NGX_Parameter_Output, upscaled.Get());
+      if (getenv("EYES_NAME_GONE")) {  // the game left a texture's name there that is gone: whoever touches it ends here
+        static void* const nothing = VirtualAlloc(nullptr, 65536, MEM_RESERVE, PAGE_NOACCESS);
+        p.set(NVSDK_NGX_Parameter_TransparencyMask, static_cast<ID3D12Resource*>(nothing));
+      }
       const int fresh_start = frame == upscales_from || anew || (cut().told && frame == cut().frame);
       p.set(NVSDK_NGX_Parameter_Reset, fresh_start);
       if (NVSDK_NGX_FAILED(evaluate_dlss(l, dlss, p.get(), nullptr))) printf("FAILED: DLSS\n"), give_up();
@@ -1650,6 +1940,23 @@ int picture(UINT frames, double stand, const char* file) {
       ID3D12DescriptorHeap* h[] = {visible.Get()};
       l->SetDescriptorHeaps(1, h), l->SetComputeRootSignature(root.Get());
     }
+    const bool map_apart = has_map && (on_map.mode == 2 || on_map.ahead(frame));
+    if (has_map && !map_apart) {
+      l->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+      on_map.draw(l, frame);
+      ID3D12DescriptorHeap* h[] = {visible.Get()};
+      l->SetDescriptorHeaps(1, h), l->SetGraphicsRootSignature(root.Get()), l->SetComputeRootSignature(root.Get()), l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+      l->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+    }
+    // On a list of its own: after the frame's last one, so the picture lies ready to be copied.
+    const auto map_alone = [&](Lists& on, UINT its, UINT first_call, UINT end) {
+      auto* a = on.open(its % in_flight);
+      change(a, colour.Get(), from, target), a->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+      on_map.draw(a, its, first_call, end);
+      change(a, colour.Get(), target, from);
+      CHECK(a->Close());
+    };
+    if (map_apart && on_map.mode == 2) map_alone(map_lists[0], frame, 0, 2), map_alone(map_lists[1], frame, 2, ~0u);
     // What the next frame needs, then other things over all that was used.
     change(l, reserved.Get(), read, uav);
     dispatch(l, remember.Get(), remember_table, 1, 1);
@@ -1659,10 +1966,6 @@ int picture(UINT frames, double stand, const char* file) {
     l->CopyBufferRegion(predicate.Get(), 0, upload.Get(), zeros + 64 + (frame & 1) * 8, 8);
     // Through the state that they are read in, so that an eye that wrongly reads the other's is sure to see this.
     for (auto* r : {args.Get(), predicate.Get()}) change(l, r, to, argument), change(l, r, argument, uav);
-    auto away = top;
-    away.Inputs.NumDescs = 0;
-    if (builds) l->BuildRaytracingAccelerationStructure(&away, 0, nullptr);
-    done_writing(l, world.Get());
     change(l, colour.Get(), target, from);
     ComPtr<ID3D12Resource> screen;
     if (carrier) carry.ran[frame % 3].wait(), screen = carry.drawn[frame % 3];
@@ -1720,6 +2023,7 @@ int picture(UINT frames, double stand, const char* file) {
 
     // 4: both eyes' pictures to the CPU.
     l = out.open(slot);
+    if (again == 2) build_again();
     for (UINT eye = 0; eye < (right ? 2u : 1u); ++eye) {
       D3D12_TEXTURE_COPY_LOCATION t{back[slot].Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT}, f{eye ? right : colour.Get()};
       t.PlacedFootprint = {UINT64(eye) * pitch * H, {DXGI_FORMAT_R8G8B8A8_UNORM, W, H, 1, pitch}};
@@ -1738,19 +2042,35 @@ int picture(UINT frames, double stand, const char* file) {
       dev->CopyDescriptorsSimple(1, place(visible.Get(), (base + hud_table) * table + 5), place(staging.Get(), hud_table * table + 5), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
       srv(hud_table, 3, nullptr, 16, 0, 1);
     }
+    if (has_map) on_map.fill(frame);
     ID3D12CommandList* all[workers + 3] = {first.list.Get()};
     for (UINT w = 0; w < workers; ++w) all[w + 1] = worker[w].list.Get();
     if (drops_of == 4) std::swap(all[1], all[2]);
     all[workers + 1] = last.list.Get(), all[workers + 2] = out.list.Get();
     auto* c = async.open(slot);
-    dispatch(c, later.Get(), once_table, 1, 1);
+    if (!comes_before) dispatch(c, later.Get(), once_table, 1, 1);  // else this shader only runs before the main block
     CHECK(c->Close());
     // As in Resynced: a few on their own, many together, then the other queue's, and it goes on when that is done.
     // EYES_HOLD=1: the GPU begins with the frame when all of it is submitted, so every submission is still unread when the next one comes.
-    const bool lags = behind && frame >= behind && frame < behind + 10;
-    if (holds || lags) CHECK(queue->Wait(barrier.Get(), ++barriers));
+    const bool lags = behind && frame >= behind && frame < behind + behind_for;
+    if (holds || lags) CHECK((lags && apart_queue ? other_queue : queue)->Wait(barrier.Get(), ++barriers));
     CHECK(queue->Wait(turns.Get(), frame * 2));
-    queue->ExecuteCommandLists(1, all), queue->ExecuteCommandLists(workers + 2, all + 1);
+    if (comes_before) {
+      auto* b = soonest.open(slot);
+      dispatch(b, later.Get(), before_table, 1, 1);
+      CHECK(b->Close());
+      ID3D12CommandList* one[] = {b};
+      queue->ExecuteCommandLists(1, one);
+    }
+    queue->ExecuteCommandLists(1, all);
+    if (map_apart) {
+      queue->ExecuteCommandLists(workers + 1, all + 1);
+      for (int i = 0; i < (on_map.mode == 2 ? 2 : 1); ++i) {
+        ID3D12CommandList* one[] = {map_lists[i].list.Get()};
+        queue->ExecuteCommandLists(1, one);
+      }
+      queue->ExecuteCommandLists(1, all + workers + 2);
+    } else queue->ExecuteCommandLists(workers + 2, all + 1);
     CHECK(queue->Signal(turns.Get(), frame * 2 + 1));
     CHECK(other_queue->Wait(turns.Get(), frame * 2 + 1));
     if (late) {
@@ -1800,6 +2120,7 @@ int picture(UINT frames, double stand, const char* file) {
       change(a, colour.Get(), read, target), change(a, moves, read, uav);
       CHECK(a->Close());
     }
+    if (has_map && on_map.ahead(frame + 1)) settled(frame - 1), map_alone(map_lists[0], frame + 1, 0, ~0u);
     if (early && dlss && frame > upscales_from) {
       auto* a = sooner.open(slot);
       dlss_params.set(NVSDK_NGX_Parameter_Reset, cut().told && frame + 1 == cut().frame);
@@ -1845,6 +2166,7 @@ int picture(UINT frames, double stand, const char* file) {
     // reference is ours.
     if (held) screen->AddRef(), kept_pictures += screen->Release() > 1;
     if (!held) CHECK(queue->Signal(done[slot].fence.Get(), ++done[slot].value));
+    if (settles) done[slot].wait();
   }
   // EYES_QUIT=1: the swapchain goes while pictures are still to be shown, as a game does it. 2: the program ends at once.
   if (generated && number("EYES_QUIT") == 2) fflush(stdout), ExitProcess(0);
@@ -1870,6 +2192,7 @@ int picture(UINT frames, double stand, const char* file) {
   if (resizes) printf("resized %u times, %u pictures held for it. ", resized, kept_pictures);
   if (news) printf("%zu new buffers. ", fresh.size());
   fclose(saved);
+  if (rebuilds) below::report();
   printf("left %016llx, %u frames, thing behind the wall seen in %u of them, at most %u pixels counted for the flare\n", hash, frames, flares, most);
   if (late) printf("the other queue was still busy %u times when the first was done\n", waited);
   if (compared) printf("eyes equal in %u of %u frames, at most %u pixels differ\n", same, compared, worst);

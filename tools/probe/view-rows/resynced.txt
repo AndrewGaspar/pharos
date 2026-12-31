@@ -3,7 +3,7 @@
 #   group  space  declared bytes  rows  shaders
 # rows: the first row of a field; 2-7 any of them; 23+45 every 45th from 23. c0: a matrix to clip space starts there, which may carry an
 # object: the search by value can't find that, so only the rule says it. Of two in a rule (c9,c13) the second is the frame before's. r22-85: rows of matrices that take a place relative to the camera, by the
-# rule alone too. Both in the second-eye build only. shaders: a digest with a name of ours, or name patterns as probe-report prints
+# rule alone too. p0-1023: a place relative to the camera in each row, by the rule alone too. All three in the second-eye build only. shaders: a digest with a name of ours, or name patterns as probe-report prints
 # them last, * for every pipeline that binds the slot (space 1 only: the main camera's block is recognised by content too), "unnamed" for
 # pipelines whose shaders aren't in the bank, or "unnamed@26,54" for those of them that draw into targets of these formats (second-eye build only).
 main       1  5156   0,1,4,16,32,44,52,57,59,65,83                        *
@@ -25,8 +25,8 @@ debris     4  512    c9,c13                                               b565e3
 solids     4  512    c9,c13                                               unnamed@28,28,29,28,26
 # The motion blur's strength. The pass takes a place from the depth with rows 83-86 of the main block, which move, asks a view-projection of its own where that
 # was, and compares the result with the motion texture. Unmoved it is wrong for the right eye by the whole offset, so very near things get another strength
-# there: they are smeared (r29, r25). Which frame's camera it is nobody has seen; the search by value finds out, and leaves the block alone if it is
-# neither's. Static, from the shaders; not run in the game yet, and not among the groups that are shipped. Second-eye build only.
+# there: they are smeared (r29, r25). It is the last frame's camera: the search by value found it in 168 of 168 blocks (live, r37), and leaves a block alone that has
+# neither frame's. In the game the group cures the smear as far as r37's pairs reach (docs/STEREO_PLAN.md); shipped on since 30 December 2026. Second-eye build only.
 blur       5  92     0                                                    CalculateBlurParams*
 # Hair in the second eye. Its shaders take a place relative to the camera, from row 0 of the main block, which moves, and ask the hair's own
 # shadow maps with matrices made for the unmoved one: r22-85 is 16 matrices of four rows, and each row's w gets (x, y, z) . right * distance.
@@ -35,6 +35,10 @@ blur       5  92     0                                                    Calcul
 hairlight  3  2668   r22-85                                               HairStrandsComputeLighting*
 hairmask   3  1404   r2-65                                                HairStrandsDrawShadowMask*
 hairmask   3  1788   r2-65                                                HairStrandsDrawLocalShadowMask*
+# With ray tracing only: the lights of what the rays hit are sorted into clusters around the camera. Each row is a light's place relative to the camera and
+# its reach, and the shaders that light a hit take the lamps' places relative to the moved camera (docs/ANVIL12_VIEW.md). p0-1023: xyz moves in each row
+# whose w isn't 0. Static and from captured frames; not run in the game yet; second-eye build only.
+clusters   5  16384  p0-1023                                              ClusteredLightsCull*Omnidirectional*
 # Moves nothing: the game's motion blur is on while this pass runs. Captured: once a frame in 12 frames of the world (r18: on in the menu), and not with it
 # off in the menu (1 frame, photo mode). It is also missing in two frames of a scene with another field of view, so its absence says nothing.
 watch motionblur CalculateBlurParams*
@@ -63,6 +67,9 @@ watch same SkinningCompute*
 # Moves nothing: the drawing of the interface itself. Written down for some frames in a row with [eyes] interface_keep=1 and interface=N
 # (docs/STEREO_PLAN.md, "Markers at their target's depth"). Second-eye build only.
 watch interface PhoenixVS*
+# With [stereo] markers= the world map's icons go through a moved viewport. That is right only with pixel shaders that never ask where the pixel is: they cut an element by its own
+# place. Read in the code of all 24 (30 December 2026): only those with GameEffects and BlurEffect ask.
+watch land PhoenixPSSoftMasks*,!*GameEffectsBlurEffect*
 # Moves nothing: the pass that puts the HUD over the finished scene. With [fg] hudless=1 it is recorded once more without the HUD, for frame generation
 # (docs/STEREO_PLAN.md, "Frame generation in 3D"). In all variants t0 is the HUD, t1 the scene and u0 the result (from their declarations). Not those for HDR
 # alone, whose result isn't what the display's 8 or 10 bits show, nor SkipPresentFinalComposite, which writes a second picture of unknown use and was

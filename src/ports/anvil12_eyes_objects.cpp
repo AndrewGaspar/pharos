@@ -26,6 +26,7 @@ Map<Root, 1 << 14> g_roots;
 Map<Pipeline, 1 << 17> g_pipelines;
 Map<Queries, 1 << 10> g_queries;
 Map<const char, 1 << 12> g_signatures;  // only those whose arguments carry addresses
+Map<const char, 1 << 12> g_plain_signatures;  // and those that are one draw with indices each
 
 // ---------------------------------------------------------------- the end of an object
 const GUID watch_key = {0x61b0a7c2, 0x3f6e, 0x4d0b, {0x8e, 0x11, 0x5a, 0x92, 0x0c, 0x77, 0xd4, 0x3e}};
@@ -107,13 +108,15 @@ Res* add_resource(ID3D12Resource* left, const How& how, D3D12_RESOURCE_STATES st
   auto* r = new Res;
   r->left = left, r->desc = left->GetDesc();
   r->kind = how.kind, r->properties = how.properties, r->flags = how.flags, r->memory = how.memory, r->at = how.at;
-  r->structure = state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
+  // What rays are traced against has no copy: both eyes use the left one's. See lists.cpp, `build`.
+  constexpr auto structure_flag = D3D12_RESOURCE_FLAGS(0x100);  // D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE, newer than our headers
+  const bool structure = state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE || (r->desc.Flags & structure_flag);
   // Resynced's constants lie in heaps of the custom kind.
   const auto page = how.properties.CPUPageProperty;
   const bool custom = how.properties.Type == D3D12_HEAP_TYPE_CUSTOM;
   r->upload = how.properties.Type == D3D12_HEAP_TYPE_UPLOAD || (custom && page >= D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE);
   r->cpu = how.properties.Type == D3D12_HEAP_TYPE_READBACK || (custom && page == D3D12_CPU_PAGE_PROPERTY_WRITE_BACK);
-  r->writable = (r->desc.Flags & gpu_writes) && !r->upload && !r->cpu;
+  r->writable = (r->desc.Flags & gpu_writes) && !r->upload && !r->cpu && !structure;
   r->cached = how.cached;
   r->activated = ++g_activations;
   if (r->writable && r->desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) r->state = {UINT(state)};
@@ -210,9 +213,14 @@ void add_pipeline(void* object, const std::vector<D3D12_SHADER_BYTECODE>& shader
       char text[160];
       snprintf(text, sizeof(text), "%s[\"%.40s\",%u,%u,%u,%u,%u]", i ? "," : "", e.SemanticName, e.SemanticIndex, UINT(e.Format), at, e.InputSlot, e.InstanceDataStepRate);
       p->layout += text;
-      if (!_stricmp(e.SemanticName, "TEXCOORD") && e.SemanticIndex == 1 && !slot && e.Format == DXGI_FORMAT_R32_UINT) p->element = at;
+      if (!_stricmp(e.SemanticName, "POSITION") && !e.InputSlot && !at) p->corners = e.Format == DXGI_FORMAT_R32G32_FLOAT || e.Format == DXGI_FORMAT_R32G32B32_FLOAT;
+      if (!_stricmp(e.SemanticName, "COLOR") && !e.InputSlot && !e.SemanticIndex && e.Format == DXGI_FORMAT_R8G8B8A8_UNORM) p->colour = at;
+      const bool each = e.InputSlotClass == D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA;  // so in the game (r36)
+      if (!_stricmp(e.SemanticName, "TEXCOORD") && e.SemanticIndex == 1 && slot == UINT(each) && e.Format == DXGI_FORMAT_R32_UINT)
+        p->element = at, p->element_each = each, p->element_rate = e.InstanceDataStepRate;
     }
     p->layout = "[" + p->layout + "]";
+    p->corners = p->corners && p->colour && rows::on_the_land(digests);
   }
   if (g_set.shaders && formats == "28,28,29,28,26" && !rows::named(digests)) keep_shaders(shaders);
   if (!g_pipelines.set(object, p)) EYES_NOTE("too many pipelines");
@@ -385,11 +393,8 @@ void right_view(const View& v, D3D12_CPU_DESCRIPTOR_HANDLE at) {
   if ((v.res && v.res->gone) || (v.counter && v.counter->gone)) return;
   switch (v.kind) {
     case View::srv: {
-      auto right = v.s;
-      if (v.described && right.ViewDimension == D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE)
-        right.RaytracingAccelerationStructure.Location = right_va(right.RaytracingAccelerationStructure.Location);
       auto* r = !v.res ? nullptr : v.res->written ? v.res->twin() : v.res->left;
-      return real<&D::CreateShaderResourceView>(d, r, v.described ? &right : nullptr, at);
+      return real<&D::CreateShaderResourceView>(d, r, v.described ? &v.s : nullptr, at);  // one for rays names the left eye's structure
     }
     case View::uav: {
       auto* own = written_by_right(v.res);
@@ -560,7 +565,7 @@ Res* res_of(ID3D12Resource* resource) {
   return add_resource(resource, how, D3D12_RESOURCE_STATE_COMMON, nullptr);
 }
 HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear) {
-  if (g_set.off & ((r.fed ? fed : r.kind) | (r.structure ? structures : 0))) {
+  if (g_set.off & (r.fed ? fed : r.kind)) {
     EYES_NOTE("a kind of copy is switched off");
     return S_OK;
   }
@@ -700,6 +705,7 @@ Root* root_of(ID3D12RootSignature* root) { return g_roots.find(root); }
 Pipeline* pipeline_of(ID3D12PipelineState* pipeline) { return g_pipelines.find(pipeline); }
 Queries* queries_of(ID3D12QueryHeap* heap) { return g_queries.find(heap); }
 bool addresses_in(ID3D12CommandSignature* signature) { return g_signatures.find(signature); }
+bool only_draws(ID3D12CommandSignature* signature) { return g_plain_signatures.find(signature); }
 
 std::vector<Res*> all_resources() {
   std::lock_guard guard(g_all_lock);
@@ -737,7 +743,7 @@ bool make_copies() {
   g_set.copies = true;
   for (auto* r : all_resources())
     if ((r->writable || r->fed) && !r->written) {
-      const auto state = r->structure ? D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE : r->state.empty() ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATES(r->state[0]);
+      const auto state = r->state.empty() ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATES(r->state[0]);
       if (const auto hr = make_twin(*r, state, nullptr); hr == E_OUTOFMEMORY) return false;
       else if (FAILED(hr)) EYES_NOTE("a resource the GPU writes has no copy: both eyes share it");
     }
@@ -764,7 +770,9 @@ void drop_copies() {
   tails::forget();
   lamps::forget();
   particles::forget();
+  boxes::forget();
   hud::forget();
+  worldmap::forget();
   forget_blocks();
   for (auto* r : all_resources()) {
     r->written = false, r->cpu_right = nullptr, r->right_va = 0, r->right.Reset();
@@ -834,6 +842,9 @@ void hook_device(D* device) {
     });
     ON(CreateCommandSignature, [](D*, HRESULT hr, const D3D12_COMMAND_SIGNATURE_DESC* d, ID3D12RootSignature*, REFIID, void** out) {
       auto* s = made<void>(hr, out);
+      constexpr const char* draws = "draws";
+      if (s && d->NumArgumentDescs == 1 && d->pArgumentDescs[0].Type == D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED && d->ByteStride == sizeof(worldmap::Draw)) g_plain_signatures.set(s, draws);
+      else if (s && g_plain_signatures.find(s)) g_plain_signatures.drop(s, draws);  // another one has lain at this address
       for (UINT i = 0; s && i < d->NumArgumentDescs; ++i)
         switch (d->pArgumentDescs[i].Type) {
           case D3D12_INDIRECT_ARGUMENT_TYPE_VERTEX_BUFFER_VIEW: case D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW:

@@ -1281,6 +1281,10 @@ quiver lab kill origins && quiver lab down origins
   a run exact; bit-identical stills across separate launches are not claimed (menu navigation is
   screenshot-driven in real time, and clouds/NPCs/time of day follow the run's own virtual time).
   `quiver lab turn`/`teleport` camera turning fails while the clock holds the game: resume first.
+- **Cutscenes don't keep to the virtual clock** (live, 30 December 2026, the tavern scene of "Old Times", one run against another): the same number of frames
+  after the scene's start showed different moments, and after a frame that took long to save the scene jumped by about 16 frames. It seems to follow real time (inferred,
+  perhaps its sound). So two runs can't be lined up by counting frames. The pause menu replaces the picture and photo mode doesn't open in a cutscene. For one picture under
+  several settings use photo mode in the world (F3): it stands still while the game goes on drawing (pictures 0.3 of 255 apart). Its camera takes `quiver lab turn`, W/A/S/D and the wheel.
 - **Not ported yet:** the experiment scripts that drive `scripts/aco` or read
   `~/Games/aco-dlss-instances/<inst>/out` (`tools/bench`, `abtest`, `latency*`, `fg-*`, `cloth-*`,
   `npc-re/*.sh`, `lod-re/*.sh`) still use the old harness's paths: port each to `quiver lab` (run

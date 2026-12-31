@@ -29,6 +29,7 @@ struct Rule {
   std::vector<Span> spans;
   std::vector<UINT> clips;  // c0: a matrix to clip space starts there, and may carry an object. Not found by value: camera::clip_at. Of two in a rule, the second is the frame before's
   std::vector<Span> relatives;  // r22-85: rows of matrices that take a place relative to the camera. Not found by value: camera::relative_at
+  std::vector<Span> places;     // p0-1023: a place relative to the camera in each, if anything is there. Not found by value: camera::place_at
   bool look{};  // the group `look` never moves: such blocks are only written down when asked for (anvil12_eyes_record.cpp)
   bool allows(UINT row) const;                // a field that starts there
   bool ranges_over(UINT row, UINT count) const;  // any of these rows is in a range: each is then judged by itself
@@ -37,6 +38,7 @@ struct Rule {
   bool in(Groups groups) const { return groups.bits & bit; }
   bool clip(UINT row) const;
   bool relative(UINT row) const;
+  bool place(UINT row) const;
   bool moves(const camera::Field& field) const;  // one that was moved because of this rule, or could have been
 };
 // The rules for what a pipeline reads. Never freed. The list is read at the first call.
@@ -60,6 +62,7 @@ std::vector<Slot> same(const std::vector<std::string>& digests);
 Once once(const std::vector<std::string>& digests);
 bool composes(const std::vector<std::string>& digests);  // this compute shader puts the HUD over the finished scene ("watch compose")
 bool draws_interface(const std::vector<std::string>& digests);  // one of them draws the HUD's elements ("watch interface")
+bool on_the_land(const std::vector<std::string>& digests);      // one of them colours them without asking for the pixel's place ("watch land")
 bool named(const std::vector<std::string>& digests);  // one of them is in the shader bank
 // Of a field found by value, what these rules let move and what has to stay. A matrix goes by the row it starts at. Planes are
 // found in groups that can run on into rows that aren't listed.
